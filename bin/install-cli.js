@@ -103,9 +103,10 @@ function readState(file) {
   return records;
 }
 
+// macOS APFS device numbers can change across reboots, so ownership uses inode, mode and content only.
 function owned(record) {
   const info = stat(record.file);
-  return info?.isFile() && info.dev === record.dev && info.ino === record.ino &&
+  return info?.isFile() && info.ino === record.ino &&
     (info.mode & 0o777) === record.mode && hash(fs.readFileSync(record.file)) === record.hash;
 }
 

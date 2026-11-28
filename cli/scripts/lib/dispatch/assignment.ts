@@ -11,7 +11,7 @@ export function assignmentPrompt(team: string, roleBody: string, card: TaskCard,
   const agreement = root === undefined ? "TEAM.md" : join(root, "TEAM.md");
   const revision = createHash("sha256").update(team).digest("hex").slice(0, 12);
   return [
-    "Reuse the herdr-team skill and project instructions already in this conversation. Load missing or updated instructions only. If your loaded skill requires a reread on every assignment, refresh it once. Consult only relevant reference sections.",
+    "If this conversation already has the herdr-team skill and project instructions, reuse them and reload only what changed. In a new session, read the installed herdr-team SKILL.md and only the \"收到任务\" section of references/handoff.md. The task file and the Inbox delivery define the scope, so skip other references unless the work needs them. Read only the code the task touches, using searches and line ranges instead of whole files.",
     `Team agreement: ${agreement} (revision ${revision}). Read it if this revision is new to the conversation.`,
     "",
     roleBody.trim(),

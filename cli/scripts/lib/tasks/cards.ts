@@ -62,6 +62,11 @@ export function deriveSlug(title: string): string | null {
   return (at > 0 ? cut.slice(0, at) : slug.slice(0, SLUG_MAX)).replace(/-+$/, "");
 }
 
+/** 非 ASCII 标题的兜底：保留其中的英文词，没有就用 `task`。slug 只给人看，身份是 id。 */
+export function fallbackSlug(title: string): string {
+  return deriveSlug(title.replace(/[^\x20-\x7E]+/g, " ").trim()) ?? "task";
+}
+
 export function roleNames(project: Project): string[] {
   return project.roles.map((r) => r.name);
 }
@@ -143,12 +148,7 @@ export function createTask(project: Project, opts: CreateOptions): CreatedTask {
     throw new TaskError(`priority "${opts.priority}" must be one of ${PRIORITIES.join(" / ")}`);
   }
 
-  const slug = opts.slug ?? deriveSlug(title);
-  if (slug === null) {
-    throw new TaskError(
-      "Cannot derive an ASCII slug from this title. Supply --slug in lowercase kebab-case.",
-    );
-  }
+  const slug = opts.slug ?? deriveSlug(title) ?? fallbackSlug(title);
   if (!SLUG_RE.test(slug)) throw new TaskError(`slug "${slug}" must match ${SLUG_RE}`);
   if (slug.length > SLUG_MAX) throw new TaskError(`slug length ${slug.length} exceeds ${SLUG_MAX}`);
 

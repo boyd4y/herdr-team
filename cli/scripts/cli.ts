@@ -359,6 +359,7 @@ function readBody(parsed: ParsedArgs): string {
     throw new UsageError("Use only one of --body and --body-file");
   }
   if (inline !== undefined) return inline;
+  if (file === "-") return readFileSync(0, "utf8");
   if (file !== undefined) {
     if (!existsSync(file)) throw new UsageError(`File not found: ${file}`);
     return readFileSync(file, "utf8");
@@ -404,7 +405,7 @@ function cmdAdd(args: string[], name = "add"): number {
   const values = ["root", "role", "handoff", "depends-on", "priority", "slug", "body", "body-file", "requirement", "feature", "iteration"];
   const parsed = parseArgs(args, values);
   if (parsed.flags.has("help")) {
-    process.stdout.write(`Usage: herdr-team ${name} "TITLE" --role ROLE [--handoff ROLES] [--depends-on IDS] [--priority Pn] [--requirement ID] [--feature NAME] [--iteration VERSION] [--root DIR | --project ID] [--json]\nTemporary roles need a feature and iteration on the dispatched task. A task can inherit its linked issue's iteration.\n`);
+    process.stdout.write(`Usage: herdr-team ${name} "TITLE" --role ROLE [--handoff ROLES] [--depends-on IDS] [--priority Pn] [--requirement ID] [--feature NAME] [--iteration VERSION] [--slug SLUG] [--body TEXT | --body-file FILE|-] [--root DIR | --project ID] [--json]\nTemporary roles need a feature and iteration on the dispatched task. A task can inherit its linked issue's iteration.\n--body-file - reads the body from stdin. Without --slug, non-ASCII titles get a slug from their English words, or \"task\".\n`);
     return 0;
   }
 
@@ -455,8 +456,9 @@ function cmdBacklog(args: string[], name = "backlog"): number {
   if (parsed.flags.has("help")) {
     process.stdout.write(
       `Usage: herdr-team ${name} list [--all] [--status STATUS] [--disposition archived] [--type requirement|defect] [--iteration VERSION]\n` +
-      `       herdr-team ${name} ${name === "issue" ? "create" : "add"} "TITLE" [--type requirement|defect] [--priority Pn] [--iteration VERSION] [--body TEXT] [--acceptance TEXT]\n` +
-      `       herdr-team ${name} ${name === "issue" ? "update" : "edit"} ID [--title TITLE] [--priority Pn] [--type TYPE] [--body TEXT] [--acceptance TEXT] [--iteration VERSION]\n` +
+      `       herdr-team ${name} ${name === "issue" ? "create" : "add"} "TITLE" [--type requirement|defect] [--priority Pn] [--iteration VERSION] [--body TEXT | --body-file FILE|-] [--acceptance TEXT]\n` +
+      `       herdr-team ${name} ${name === "issue" ? "update" : "edit"} ID [--title TITLE] [--priority Pn] [--type TYPE] [--body TEXT | --body-file FILE|-] [--acceptance TEXT] [--iteration VERSION]\n` +
+      "--body-file - reads the body from stdin.\n" +
       `       herdr-team ${name} <show|accept> ID\n` +
       `       herdr-team ${name} <link|unlink> ISSUE_ID TASK_ID\n` +
       `Status values: ${REQUIREMENT_STATUSES.join(", ")}. --all includes Archive.\n` +
@@ -669,12 +671,13 @@ async function cmdEdit(args: string[], name = "edit"): Promise<number> {
     "priority",
     "status",
     "body",
+    "body-file",
     "iteration",
     "feature",
   ];
   const parsed = parseArgs(args, values);
   if (parsed.flags.has("help")) {
-    process.stdout.write(`Usage: herdr-team ${name} ID [--title TITLE] [--role ROLE] [--handoff ROLES] [--depends-on IDS] [--priority Pn] [--status STATUS] [--feature NAME] [--iteration VERSION] [--force] [--root DIR | --project ID] [--json]\n--handoff replaces the entire remaining chain. Include every role that should still receive the task.\nUse --iteration '' to clear the override and inherit the issue’s iteration.\n`);
+    process.stdout.write(`Usage: herdr-team ${name} ID [--title TITLE] [--role ROLE] [--handoff ROLES] [--depends-on IDS] [--priority Pn] [--status STATUS] [--feature NAME] [--iteration VERSION] [--body TEXT | --body-file FILE|-] [--force] [--root DIR | --project ID] [--json]\n--body-file - reads the body from stdin.\n--handoff replaces the entire remaining chain. Include every role that should still receive the task.\nUse --iteration '' to clear the override and inherit the issue’s iteration.\n`);
     return 0;
   }
 

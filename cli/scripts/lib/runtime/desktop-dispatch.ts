@@ -135,7 +135,9 @@ export function desktopTaskRuntime(project: Project, client: DesktopClient, call
         : callerSpace(actual, client, callerBinding.view_space, binding.space) !== (callerBinding.view_space ?? binding.space)) ||
       actual.labels["team.project"] && actual.labels["team.project"] !== binding.root ||
       callerBinding.view_space && (actual.labels["team.owner_space"] !== binding.space || !terminalMatchesWorkspace(callerBinding, actual))) {
-      throw new DesktopError("Calling terminal does not belong to this project's bound Desktop space");
+      throw new DesktopError(`Calling terminal does not belong to this project's bound Desktop space. ` +
+        `Only ${binding.root}'s own lead session can dispatch its tasks: leave the task in todo and tell the user to dispatch it there ` +
+        `(herdr-team team up --root ${binding.root} starts that team). Do not drive the Herdr Desktop UI instead.`);
     }
   }
   const callerOptions = caller ? { caller: caller.address } : {};

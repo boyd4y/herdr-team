@@ -10,6 +10,7 @@ lead 创建或调整任务、管理角色和会话、派活、核对 inbox 投�
 
 同一 Feature 和迭代共用 worktree 与 Space，队列一次放行一张卡。能隔离检出、独立验证和交付的工作可按独立 Feature 并行；共用工作区仍按队列执行。测试或审查接手后，开发者暂停写入。
 显示名称可能与内部 agent 名不同，使用任务给出的 delivery ID 和团队 root，不用裸角色名跨项目发送。
+只有项目自己的 lead 会话能派发它的任务。另一个项目的工作可以用 `--root` 建卡，但 dispatch 报 `does not belong to this project's bound Desktop space` 时，保留 todo 并告诉用户去该项目的 lead 会话派发；不要改用 herdr skill、Computer Use 或点击 Herdr Desktop 绕过。
 任务型角色在任务专属会话中接收投递。常驻角色收到指派时继续使用自己的常驻会话。
 
 ## 拆分与分配
@@ -25,7 +26,7 @@ lead 创建或调整任务、管理角色和会话、派活、核对 inbox 投�
 建卡前按[卡片描述](#卡片描述)写明执行范围和完成条件。已知信息直接写入卡片，只有确实影响执行的缺口才向用户确认。
 
 ```sh
-herdr-team task create "Implement login" --role dev --requirement R0001 --body-file login-task.md
+herdr-team task create "Implement login" --role dev --requirement R0001 --body-file - < login-task.md
 herdr-team task dispatch <id>
 ```
 
@@ -46,7 +47,17 @@ PR 发布、批准后合并必须有用户授权；没有既有决定且当前�
 | 关联 Task | 交付 | 一到三条写本任务负责的交付物。通过关联 Issue 复用目标和验收，只有本卡独有的完成条件才另写。 |
 | 独立 Task | 交付、完成条件 | 用一到三条说明交付物及如何确认完成。简单工作可以直接写一段。 |
 
-用 `###` 写必要的小标题。多行正文用 `--body-file`，多项验收用带实际换行的 Markdown 列表。
+用 `###` 写必要的小标题。多行正文用 `--body-file -` 从 stdin 读取，不另建临时文件；多项验收用带实际换行的 Markdown 列表。中文标题无需 `--slug`，CLI 会自动生成。
+
+```sh
+herdr-team task create "实现回合用量上报" --role dev --requirement R0001 --body-file - <<'EOF'
+### 交付
+
+- Host 每回合上报一次用量，Site 去重后写入 D1。
+EOF
+```
+
+正文用大白话写清具体做什么、改哪里、怎么确认，不堆砌抽象术语。读者是另一个 agent，它只看这张卡。
 
 需求描述只写用户可见的行为和业务约束。接口字段、数据库方案、代码路径清单、测试矩阵和联调记录放在已有设计、契约或验证产物中，用一条路径或链接引用；跨仓契约固定到版本或提交。用户提供的长篇原文保留在原来源或附件供引用。职责、依赖和迭代使用卡片字段，进展和验证用交付摘要记录。
 
@@ -126,7 +137,7 @@ CLI 按会话是否可接收来决定投递，任务仍需要明确 handoff。
 
 up 建立或复用团队绑定与常驻会话，确保自动投递服务运行，不把未派发的 todo 自动入箱。
 CLI 管理已经入箱的 delivery；agent 用 status、tasks 或 inbox 查状态。
-daemon 准备或复用任务 worktree，再向对应的会话投递。接棒 agent 直接在指派目录内实现或审查，需要确认当前位置时用 `pwd`。Lead 派发成功后处理其他需求、依赖和验收准备，收到交付或阻塞后再查看任务。只有发生投递异常、用户询问进度或准备验收时才按需查询一次；避免循环调用 `task show`、`inbox list` 或反复扫描开发者的 diff。
+daemon 准备或复用任务 worktree，再向对应的会话投递。接棒 agent 直接在指派目录内实现或审查，需要确认当前位置时用 `pwd`。Lead 派发成功后处理其他需求、依赖和验收准备，收到交付或阻塞后再查看任务。只有发生投递异常、用户询问进度或准备验收时才按需查询一次；避免循环调用 `task show`、`inbox list` 或反复扫描开发者的 diff。派发后不要用 sleep 等待，也不要先去读执行者要改的代码；没有其他事就结束本轮，交付或阻塞会作为新消息送达。
 
 创建、切换和回收 worktree 由 Herdr Team 管理。Lead 审查交付的 SHA 和证据，工作区路径只在实际验收需要且交付没有提供时核对。`git worktree list` 只用于排查工作区归属、路径冲突或清理失败，不作为派发、领取和等待步骤。
 

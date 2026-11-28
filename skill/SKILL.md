@@ -41,4 +41,20 @@ TEAM.md 不存在时，先按 [setup：团队约定](references/setup.md#团队�
 任务号和角色名只在当前项目有效。在 worktree 或其他目录操作时，使用派活消息提供的绝对 `--root`；不凭侧栏名称猜 pane 或项目。
 `lead` 始终只有一个常驻会话。优先在同一张关联需求或缺陷的任务卡上完成实施、自测和交付，跨角色协作按[拆分与分配](references/handoff.md#拆分与分配)处理。
 
-用 `herdr-team --help` 查询全部现有命令，`<command> --help` 查参数，`--json` 获取机器可读输出。
+## 常用命令
+
+下表覆盖日常工作，直接使用，无需先查 `--help`。只在表里没有的操作或参数报错时，才查 `herdr-team <command> --help`。所有命令都支持 `--root DIR`、`--project ID` 和 `--json`。
+
+| 动作 | 命令 |
+| --- | --- |
+| 看团队与项目 | `team status`、`project list`、`role list`、`iteration list` |
+| 需求/缺陷 | `issue list [--all]`、`issue show ID`、`issue create "标题" [--type defect] [--iteration V] --body-file - [--acceptance T]`、`issue update ID [--iteration V] [--body-file -]`、`issue link ISSUE TASK`、`issue accept ID` |
+| 建卡与派活 | `task create "标题" --role R [--requirement ID] [--handoff A,B] [--feature F --iteration V] --body-file -`、`task update ID [...] [--body-file -] [--force]`、`task dispatch ID` |
+| 查任务 | `task list [--all]`、`task show ID` |
+| 接棒与交棒 | `task claim ID --delivery D`、`inbox read D`、`task handoff ID --delivery D --summary T` |
+| 归档 | `iteration archive V`、`issue archive ID` |
+
+`--body-file -` 从 stdin 读正文，用 heredoc 传入，不另建临时文件；中文标题会自动生成 slug。
+CLI 拒绝操作时，按报错提示处理或告诉用户，不改用 herdr skill、Computer Use 或 Herdr Desktop 界面绕过。
+
+回复用户时先给结论，用大白话说明具体存在哪、谁调用谁，少用抽象术语；不要在每次回答前先说“我会……”。

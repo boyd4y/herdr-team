@@ -110,11 +110,14 @@ describe("createTask —— 写出的东西", () => {
     });
   });
 
-  test("中文标题没给 slug 就拒绝", () => {
+  test("中文标题没给 slug 时自动兜底", () => {
     withProject(() => {}, (p) => {
-      expect(() =>
-        createTask(p, { title: "修复登录", role: "dev", handoff: [], priority: "P2", body: "" }),
-      ).toThrow(/--slug/);
+      expect(createTask(p, { title: "修复登录", role: "dev", handoff: [], priority: "P2", body: "" }).dir)
+        .toBe("tasks/0001-task");
+    });
+    withProject(() => {}, (p) => {
+      expect(createTask(p, { title: "实现 VPS Host 的 Claude 回合用量上报", role: "dev", handoff: [], priority: "P2", body: "" }).dir)
+        .toBe("tasks/0001-vps-host-claude");
     });
   });
 

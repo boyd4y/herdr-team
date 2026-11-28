@@ -67,6 +67,25 @@ test("JSON output is complete when the pipe reader pauses", async () => {
   } finally { rmSync(cwd, { recursive: true, force: true }); }
 });
 
+test("bodies can come from stdin, including task updates and Chinese titles", () => {
+  const cwd = mkdtempSync(join(tmpdir(), "herdr-cli-stdin-"));
+  const env = { ...process.env, HERDR_TEAM_HOME: join(cwd, ".state") };
+  const cli = join(import.meta.dir, "../scripts/cli.ts");
+  const run = (stdin: string | undefined, ...args: string[]) =>
+    Bun.spawnSync([process.execPath, cli, ...args], { cwd, env, stdin: stdin === undefined ? "ignore" : Buffer.from(stdin) });
+  const show = (id: string) => JSON.parse(run(undefined, "task", "show", id, "--json").stdout.toString());
+  try {
+    expect(run(undefined, "team", "init", "--roles", '[{"name":"dev","kind":"codex"}]').exitCode).toBe(0);
+    expect(run("### 交付\n\n- 第一项\n", "task", "create", "实现回合用量上报", "--role", "dev", "--body-file", "-").exitCode).toBe(0);
+    expect(show("0001")).toMatchObject({ slug: "task", body: expect.stringContaining("- 第一项") });
+    expect(run("### 交付\n\n- 改过\n", "task", "update", "0001", "--body-file", "-").exitCode).toBe(0);
+    expect(show("0001").body).toContain("- 改过");
+    const issue = run("### 目标\n\n来自 stdin\n", "issue", "create", "回合用量", "--body-file", "-", "--json");
+    expect(issue.exitCode).toBe(0);
+    expect(JSON.parse(issue.stdout.toString()).body).toContain("来自 stdin");
+  } finally { rmSync(cwd, { recursive: true, force: true }); }
+});
+
 test("project and task use the same CRUD verbs and preserve their records on delete", () => {
   const cwd = mkdtempSync(join(tmpdir(), "herdr-cli-crud-"));
   const env = { ...process.env, HERDR_TEAM_HOME: join(cwd, ".state"), HERDR_ENV: "0" };
