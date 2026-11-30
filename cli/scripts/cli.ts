@@ -1023,7 +1023,8 @@ async function cmdUp(args: string[], command = "up"): Promise<number> {
   const parsed = parseArgs(args.map(arg => arg === "-demo" ? "--demo" : arg), ["root", "name"]);
   if (parsed.flags.has("help")) {
     process.stdout.write(`Usage: herdr-team ${command} [--name NAME] [--fresh] [--root DIR | --project ID] [--json]\n` +
-      "Start a project team in the current Desktop Space.\n");
+      "Start a project team in the current Herdr Space or workspace.\n" +
+      "  --fresh  Skip saved TUI sessions for roles being started. Desktop already starts new sessions.\n");
     return 0;
   }
   // Mock workers call up internally; they must not recursively start a showcase.

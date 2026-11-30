@@ -161,6 +161,7 @@ herdr-team task dispatch <id>
 `up` 启动或复用常驻 agent，并将当前项目及其 workspace / Space 注册到 `~/.herdr-team`。它会检查并按需启动共享 daemon，或复用正在运行的 daemon。已入箱的任务由 daemon 投递，未派发的 todo 保持待办。
 Desktop 的 `up` 从当前 shell 读取已导出的 `HTTP_PROXY`、`HTTPS_PROXY`、`ALL_PROXY`、`NO_PROXY` 及小写形式，按项目保存给新启动的 agent。手动派发和 daemon 派发共用这份设置，显式角色配置优先。每次 `up` 都刷新记录，已运行的 agent 在下次启动时读取新设置。daemon 日志只显示代理变量名。
 Desktop 启动 Codex 时，通过本次进程的配置参数信任已绑定项目或团队创建的任务 worktree。该设置仅在本次会话生效，Codex 用户配置文件保持原样。
+Desktop 的 `up` 会复用仍在运行的常驻 agent。Core 恢复为 shell 时，`up` 在核对归属和确认残留投递已结案后清理旧的团队标签，保留 shell，并启动新的常驻 agent。`--fresh` 只用于跳过 TUI 的会话恢复。
 用 `herdr-team daemon status` 查看服务与项目登记，`daemon start` / `daemon stop` 启停共享服务，用 `herdr-team inbox list --role lead` 查看 lead 的待办。
 用 `herdr-team daemon logs --lines 50` 查看最近日志，或加 `-f` / `--follow` 持续查看新日志。`--lines 0 -f` 从新记录开始。默认输出易读文本。`--json` 快照返回 JSON 数组，实时跟随每行输出一条 JSON 记录。磁盘上的 `~/.herdr-team/daemon.log` 同样每行保存一条 JSON，任务正文及交付摘要保存在任务卡。
 

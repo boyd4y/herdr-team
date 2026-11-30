@@ -7,7 +7,9 @@ import { desktopLaunchEnv } from "./agent-env.ts";
 import { windowsAgentExecutable } from "./windows-agent.ts";
 import { windowsMockArgv, windowsMockProgram } from "../demo/windows-launcher.ts";
 import { outsideRoot } from "../shared/paths.ts";
-import { startsResident, type Project, type RoleCard } from "../shared/types.ts";
+import { isTaskInactive, startsResident, type Project, type RoleCard } from "../shared/types.ts";
+import { deliveryFor, finishedAssignment } from "../dispatch/delivery.ts";
+import { loadProject } from "../team/project.ts";
 
 export const desktopDocument = "herdr-team";
 export class DesktopError extends Error {
@@ -339,8 +341,56 @@ export function desktopDown(project: Project, client: DesktopClient, binding: De
   });
 }
 
+function residentLabels(binding: DesktopBinding, role: string): Record<string, string> {
+  return { "team.project": binding.root, "team.owner_space": binding.space, "herdr.space": binding.space,
+    "team.role": role, "team.session": "resident", "team.runtime": "desktop" };
+}
+
+function isRecoveryShell(terminal: Terminal): boolean {
+  // Core's launch argv identifies the shell even when it is running a foreground command.
+  const shell = win32.basename(terminal.argv[0] ?? "").toLowerCase().replace(/\.exe$/, "");
+  return terminal.state === "live" && Boolean(terminal.pid) &&
+    /^(?:sh|bash|zsh|fish|dash|ksh|ash|csh|tcsh|nu|pwsh|powershell|cmd)$/.test(shell);
+}
+
+function releaseResidentShell(client: DesktopClient, binding: DesktopBinding, role: string, terminal: Terminal): void {
+  const labels = residentLabels(binding, role);
+  const taskId = terminal.labels["team.task"], deliveryId = terminal.labels["team.delivery"];
+  const conflict = `Resident terminal ${terminal.address} has a conflicting program or task binding`;
+  const isOwnedShell = (current: Terminal) => current.address === terminal.address && current.pid === terminal.pid &&
+    current.argv[0] === terminal.argv[0] && isRecoveryShell(current) &&
+    Object.entries(labels).every(([key, value]) => current.labels[key] === value) &&
+    current.labels["team.task"] === taskId && current.labels["team.delivery"] === deliveryId &&
+    !current.labels["team.workspace"] && !current.labels["team.feature"] && !current.labels["team.iteration"];
+  if (!isOwnedShell(terminal)) throw new DesktopError(conflict);
+
+  // Reload under the delivery lock so the shell is released only after its assignment settles.
+  const { tasks } = loadProject(binding.root, { taskBodies: false, roleBodies: false });
+  if (taskId || deliveryId) {
+    const matches = tasks.filter(task => task.id === taskId);
+    if (matches.length !== 1 || !finishedAssignment(matches[0], deliveryId, assignment => assignment.runtime === "desktop" &&
+        assignment.space === binding.space && assignment.terminal === terminal.address && assignment.role === role)) {
+      throw new DesktopError(conflict);
+    }
+  }
+  if (tasks.some(task => {
+    if (isTaskInactive(task)) return false;
+    const assignment = deliveryFor(task);
+    return assignment?.runtime === "desktop" && assignment.space === binding.space && assignment.terminal === terminal.address;
+  })) throw new DesktopError(conflict);
+
+  const params = { terminal: terminal.address };
+  if (!isOwnedShell(client.rpc<Terminal>("terminal.get", params))) throw new DesktopError(`Resident terminal ${terminal.address} changed during recovery`);
+  const clear = { "team.project": "", "team.owner_space": "", "team.role": "", "team.session": "", "team.runtime": "",
+    "team.mock": "", "team.task": "", "team.delivery": "" };
+  const released = client.rpc<Terminal>("terminal.label", { ...params, labels: clear });
+  if (released.address !== terminal.address || Object.keys(clear).some(key => released.labels[key])) {
+    throw new DesktopError("Core did not confirm release of the previous resident binding");
+  }
+}
+
 export function desktopUp(project: Project, client: DesktopClient, options: { space?: string; proxyEnv?: Record<string, string> } = {}) {
-  return withTeamLock(project, "desktop", () => {
+  return withTeamLock(project, "queue", () => withTeamLock(project, "desktop", () => {
     // Validate every resident launch before binding or starting any program.
     const commands = new Map(project.roles.filter(startsResident).map(role => [role.name, roleArgv(role, client)]));
     const existingBinding = projectDesktopBinding(project, client);
@@ -356,16 +406,9 @@ export function desktopUp(project: Project, client: DesktopClient, options: { sp
         t.labels["team.role"] === role.name && t.labels["team.session"] === "resident");
       if (matches.length > 1) throw new DesktopError(`Multiple resident terminals for ${role.name}; inspect before retrying`);
       const existing = matches[0];
-      if (existing) {
-        if (desktopProgramMatches(existing, argv)) {
-          roles.push({ role: role.name, action: "reused", terminal: existing.address, status: existing.status?.state ?? null });
-          continue;
-        }
-        if (desktopAgentProgram(existing) || existing.labels["team.task"] || existing.labels["team.delivery"] ||
-            existing.labels["team.runtime"] !== "desktop" || existing.labels["herdr.space"] !== binding.space) {
-          roles.push({ role: role.name, action: "failed", terminal: existing.address, failure: "Resident terminal has a conflicting program or task binding; inspect it before starting a replacement" });
-          continue;
-        }
+      if (existing && desktopProgramMatches(existing, argv)) {
+        roles.push({ role: role.name, action: "reused", terminal: existing.address, status: existing.status?.state ?? null });
+        continue;
       }
       const cwd = role.cwd ? resolve(binding.root, role.cwd) : binding.root;
       const prompt = `Project root: ${binding.root}\nRole: ${role.name}\n${role.body}\nStartup only: confirm your role and wait for an explicit assignment. Load team instructions when work arrives if they are missing or updated. Do not call up, dispatch tasks, create other agents, or change task records during startup.`;
@@ -375,30 +418,22 @@ export function desktopUp(project: Project, client: DesktopClient, options: { sp
       for (let suffix = 2; occupiedNames.has(name); suffix++) name = `${baseName}-${suffix}`;
       occupiedNames.add(name);
       try {
-        if (existing) {
-          // Core can keep the terminal after the managed program exits. Release only its role labels.
-          const released = client.rpc<Terminal>("terminal.label", { terminal: existing.address, labels: {
-            "team.project": "", "team.owner_space": "", "team.role": "", "team.session": "", "team.runtime": "", "team.mock": "",
-          } });
-          if (released.address !== existing.address || released.labels["team.role"] || released.labels["team.session"]) {
-            throw new DesktopError("Core did not confirm release of the previous resident binding");
-          }
-        }
+        if (existing) releaseResidentShell(client, binding, role.name, existing);
         const terminal = client.rpc<Terminal>("terminal.run", {
           argv: [...desktopLaunchArgv(role, argv, binding.root, cwd), prompt], cwd,
           env: desktopLaunchEnv(options.proxyEnv ?? {}, role.env), name,
           no_parent: true, outlive_parent: true, keep: false,
-          labels: { "team.project": binding.root, "team.owner_space": binding.space, "herdr.space": binding.space,
-            "team.role": role.name, "team.session": "resident", "team.runtime": "desktop",
+          labels: { ...residentLabels(binding, role.name),
             ...(role.env?.HERDR_SMOKE_MANIFEST ? { "team.mock": "1" } : {}) },
         });
         roles.push({ role: role.name, action: terminal.state === "finished" ? "failed" : "started", terminal: terminal.address,
           status: terminal.status?.state ?? null, ...(terminal.state === "finished" ? { failure: "Program exited during startup" } : {}) });
       } catch (error) {
         // Submission may have succeeded. Never retry launch or remove terminals here.
-        roles.push({ role: role.name, action: "failed", failure: `${error instanceof Error ? error.message : error}. Inspect Core terminals before retrying.` });
+        roles.push({ role: role.name, action: "failed", terminal: existing?.address,
+          failure: `${error instanceof Error ? error.message : error}. Inspect Core terminals before retrying.` });
       }
     }
     return { runtime: "desktop", binding, roles };
-  });
+  }));
 }

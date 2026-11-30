@@ -429,7 +429,7 @@ test("Desktop up and delivery share a private project proxy snapshot; roles over
   } finally { f.cleanup(); }
 });
 
-test("Desktop up starts its own resident when the old terminal runs a shell", () => {
+test.each([false, true])("Desktop up starts a new resident and keeps the recovery shell (settled delivery: %s)", settled => {
   const f = fixture();
   try {
     writeRole(f.root, "lead", { kind: "codex", worktree: false });
@@ -438,9 +438,16 @@ test("Desktop up starts its own resident when the old terminal runs a shell", ()
     old.argv = ["/bin/zsh", "-l"];
     old.foreground = { argv: ["codex"], cwd: f.root, pid: 900 };
     old.labels["personal"] = "keep";
+    if (settled) {
+      old.status = null;
+      old.labels["team.task"] = "0003";
+      old.labels["team.delivery"] = "completed-delivery";
+      writeTask(f.root, "0003-reviewed", taskMeta({ status: "done", role: "lead", completed_deliveries: ["completed-delivery"] }));
+    }
     const oldProcess = old.pid;
     const oldName = old.name;
-    const { roles } = desktopUp(f.load(), f.client);
+    const project = f.load();
+    const { roles } = desktopUp(project, f.client);
     const replacement = roles.find(role => role.role === "lead")!;
     expect(replacement.action).toBe("started");
     expect(replacement.terminal).not.toBe(old.address);
@@ -452,10 +459,36 @@ test("Desktop up starts its own resident when the old terminal runs a shell", ()
     });
     expect(old).toMatchObject({ state: "live", pid: oldProcess, name: oldName, foreground: { pid: 900 } });
     expect(old.labels).toEqual({ "herdr.space": "s1", personal: "keep" });
+    expect(f.load().tasks).toEqual(project.tasks);
     expect(f.calls.filter(call => ["terminal.kill", "terminal.send", "app.terminal.park"].includes(call.method))).toEqual([]);
     expect(desktopUp(f.load(), f.client).roles.find(role => role.role === "lead")).toMatchObject({
       action: "reused", terminal: replacement.terminal,
     });
+  } finally { f.cleanup(); }
+});
+
+test("Desktop up preserves a recovery shell with an unresolved assignment", () => {
+  const f = fixture();
+  try {
+    writeRole(f.root, "lead", { kind: "codex", worktree: false });
+    const { terminal } = desktopUp(f.load(), f.client).roles.find(role => role.role === "lead")!;
+    const old = f.terminals.find(item => item.address === terminal)!;
+    old.argv = ["/bin/zsh", "-l"];
+    old.status = null;
+    old.labels["team.task"] = "0003";
+    old.labels["team.delivery"] = "unresolved-delivery";
+    writeTask(f.root, "0003-in-review", taskMeta({ status: "review", role: "lead",
+      delivery: { id: "unresolved-delivery", runtime: "desktop", space: "s1", terminal,
+        role: "lead", state: "claimed", phase: "handoff", queued_at: "2026-11-28T00:00:00Z" } }));
+
+    const project = f.load();
+    expect(desktopUp(project, f.client).roles.find(role => role.role === "lead")).toMatchObject({
+      action: "failed", terminal, failure: expect.stringContaining("conflicting program or task binding"),
+    });
+    expect(old.labels["team.delivery"]).toBe("unresolved-delivery");
+    expect(f.load().tasks).toEqual(project.tasks);
+    expect(f.calls.filter(call => call.method === "terminal.run")).toHaveLength(1);
+    expect(f.calls.some(call => ["terminal.label", "terminal.kill"].includes(call.method))).toBe(false);
   } finally { f.cleanup(); }
 });
 
