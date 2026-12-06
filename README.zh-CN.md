@@ -120,4 +120,4 @@ Tasks 和 Issues 共用右上角的迭代筛选器。Task 可以设置自己的�
 
 任务可以独立存在，也可以关联一张 Issue。一张 Issue 可以关联多个任务，两个详情页可以互相跳转。创建任务时可加 `--requirement R0001`，已有任务可用 `herdr-team backlog link R0001 0001` 关联。
 
-Inbox 左侧用 **Active / Trash** 切换文件夹，右侧用 **All / Unread / Read** 筛选。外部邮件打开后记为已读，Trash 中的邮件详情会显示路由原因。内部消息在接棒人成功交棒后记为已读，消息详情可以跳转到关联任务。Agent 按职责处理邮件和内部消息，需要时创建或更新 Issue、Task。见 [Inbox 与交棒流程](skill/references/handoff.md#inbox-与投递)。
+Inbox 只展示外部邮件，左侧用 **Active / Trash** 切换文件夹，右侧用 **All / Unread / Read** 筛选。外部邮件打开后记为已读，Trash 中的邮件详情会显示路由原因。任务的排队、失败原因与重试入口直接展示在 **Task** 卡片和详情中。见 [Inbox 与交棒流程](skill/references/handoff.md#inbox-与投递)。

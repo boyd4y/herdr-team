@@ -33,43 +33,41 @@ test("only explicitly enqueued cards are scheduled", () => fixture((f) => {
   expect(pumpQueue(f.load(), f.herdr)).toEqual([]);
   expect(f.prompts()).toEqual([]);
   enqueueTask(f.load(), "0002");
-  expect(pumpQueue(f.load(), f.herdr)).toMatchObject([{ id: "0002", state: "submitted" }]);
+  expect(pumpQueue(f.load(), f.herdr)).toMatchObject([{ id: "0002", state: "running" }]);
   expect(f.task().meta.delivery).toBeUndefined();
 }));
 
-test("internal Inbox preserves the original message and marks it read only after handoff", () => fixture(f => {
+test("handoff summary is recorded on the task and inlined directly into the next assignment prompt", () => fixture(f => {
+  const prompts: string[] = [];
+  f.herdr.agentPrompt = (_pane, text) => { prompts.push(text); };
   dispatch(f.load(), f.herdr, "0001");
-  const first = claimCurrent(f.root);
+  expect(prompts[0]).toContain("Task description:\n任务描述");
+  const first = deliveryFor(f.task())!.id;
   expect(readInboxDelivery(f.load(), first)).toMatchObject({ sender: "Project dispatch", recipient: "dev", read: false });
-  handoff(f.load(), f.herdr, "0001", new Date(), { delivery: first, summary: "Ready for docs\n\n- Review the example" });
+  handoff(f.load(), f.herdr, "0001", new Date(), { summary: "Ready for docs\n\n- Review the example" });
+  expect(prompts[1]).toContain("Handoff summary (dev):\nReady for docs\n\n- Review the example");
   const second = deliveryFor(f.task())!.id;
-  expect(inboxDeliveries(f.load(), false, "dev")).toEqual([]);
-  expect(inboxDeliveries(f.load(), true, "dev")).toMatchObject([{ delivery: first, read: true }]);
   const message = { sender: "dev", recipient: "docs", read: false, body: "Ready for docs\n\n- Review the example" };
   expect(readInboxDelivery(f.load(), second)).toMatchObject(message);
   const cli = Bun.spawnSync([process.execPath, join(import.meta.dir, "../scripts/cli.ts"), "inbox", "read", second, "--json"], { cwd: f.root });
   expect(cli.exitCode).toBe(0);
   expect(JSON.parse(cli.stdout.toString())).toMatchObject(message);
-  claimCurrent(f.root);
-  expect(readInboxDelivery(f.load(), second)).toMatchObject(message);
-  handoff(f.load(), f.herdr, "0001", new Date(), { delivery: second, summary: "Docs complete" });
-  expect(readInboxDelivery(f.load(), second)).toMatchObject({ ...message, read: true });
+  handoff(f.load(), f.herdr, "0001", new Date(), { summary: "Docs complete" });
+  expect(prompts[2]).toContain("Handoff summary (docs):\nDocs complete");
 }));
 
-test("Inbox only shows the task description for dispatch, even if a handoff summary is unavailable", () => fixture(f => {
+test("readInboxDelivery falls back gracefully when a handoff summary is omitted or missing", () => fixture(f => {
   dispatch(f.load(), f.herdr, "0001");
-  const first = claimCurrent(f.root);
+  const first = deliveryFor(f.task())!.id;
   expect(readInboxDelivery(f.load(), first)?.body).toBe("任务描述");
-  handoff(f.load(), f.herdr, "0001", new Date(), { delivery: first });
-  const second = claimCurrent(f.root);
+  handoff(f.load(), f.herdr, "0001", new Date());
+  const second = deliveryFor(f.task())!.id;
   const noSummary = "No handoff summary was provided. Open task #0001 for details.";
   expect(readInboxDelivery(f.load(), second)?.body).toBe(noSummary);
   const cli = Bun.spawnSync([process.execPath, join(import.meta.dir, "../scripts/cli.ts"), "inbox", "read", second, "--json"], { cwd: f.root });
   expect(cli.exitCode).toBe(0);
   expect(JSON.parse(cli.stdout.toString())).toMatchObject({ body: noSummary, id: "0001", read: false });
-  handoff(f.load(), f.herdr, "0001", new Date(), { delivery: second, summary: "Docs complete" });
-  expect(readInboxDelivery(f.load(), first)?.body).toBe("任务描述");
-  expect(readInboxDelivery(f.load(), second)).toMatchObject({ body: noSummary, read: true });
+  handoff(f.load(), f.herdr, "0001", new Date(), { summary: "Docs complete" });
   const third = deliveryFor(f.task())!;
   writeTaskMeta(f.load(), f.task(), { delivery: { ...third, summary_ref: "missing-history-marker" } });
   expect(readInboxDelivery(f.load(), third.id)?.body).toBe("Handoff summary unavailable. Open task #0001 for details.");
@@ -118,11 +116,12 @@ test("delivery references the current root agreement and reads only the current 
   expect(revision(prompts[1]!)).not.toBe(revision(prompts[0]!));
   expect(prompts[1]).not.toContain("Updated shared context");
   const docs = deliveryFor(f.task())!.id;
-  expect(prompts[1]).toContain(`herdr-team inbox read ${docs}`);
+  expect(prompts[1]).toContain("Ready for docs");
+  expect(prompts[1]).not.toContain("herdr-team inbox read");
   expect(readInboxDelivery(f.load(), docs)?.body).toBe("Ready for docs");
   expect(f.task().role).toBe("docs");
   expect(f.task().handoff).toEqual(["dev"]);
-  handoff(f.load(), f.herdr, "0001", new Date(), { delivery: claimCurrent(f.root), summary: "Docs complete" });
+  handoff(f.load(), f.herdr, "0001", new Date(), { summary: "Docs complete" });
   expect(prompts).toHaveLength(3);
   expect(revision(prompts[2]!)).toBe(revision(prompts[1]!));
 }));
@@ -139,79 +138,82 @@ test.each(["working", "blocked", "unknown"])("busy receiver %s waits on disk, th
   expect(deliveryFor(f.task())!.id).toBe(id);
   expect(f.prompts()).toHaveLength(0);
   f.herdr.state.agents[0]!.agent_status = "idle";
-  expect(pumpQueue(loadProject(f.root), f.herdr)).toMatchObject([{ state: "submitted" }]);
+  expect(pumpQueue(loadProject(f.root), f.herdr)).toMatchObject([{ state: "running" }]);
   expect(deliveryFor(f.task())!.id).toBe(id);
 }));
 
-test("a claimed task session does not hold the role for other tasks", () => fixture((f) => {
+test("a running task session does not hold the role for other tasks", () => fixture((f) => {
   dispatch(f.load(), f.herdr, "0001");
   enqueueTask(f.load(), "0002");
-  const first = claimCurrent(f.root);
+  const first = deliveryFor(f.task())!.id;
   pumpQueue(f.load(), f.herdr);
-  expect(deliveryFor(f.task("0002"))!.state).toBe("submitted");
+  expect(deliveryFor(f.task("0002"))!.state).toBe("running");
   expect(f.prompts()).toHaveLength(2);
   const result = handoff(f.load(), f.herdr, "0001", new Date(), { delivery: first, summary: "Implementation complete" });
   expect(result.to).toBe("docs");
-  // The released dev role and the docs handoff both remain durable; one send per pump.
   pumpQueue(f.load(), f.herdr);
-  expect(deliveryFor(f.task("0002"))!.state).toBe("submitted");
-  expect(deliveryFor(f.task())!.state).toBe("submitted");
+  expect(deliveryFor(f.task("0002"))!.state).toBe("running");
+  expect(deliveryFor(f.task())!.state).toBe("running");
   const before = readFileSync(join(f.root, ".herdr/tasks/0001-a/.task.yaml"), "utf8");
   expect(handoff(f.load(), f.herdr, "0001", new Date(), { delivery: first }).duplicate).toBe(true);
   expect(readFileSync(join(f.root, ".herdr/tasks/0001-a/.task.yaml"), "utf8")).toBe(before);
 }));
 
-test("handoff requires the exact claimed delivery, and a queued receiver cannot finish early", () => fixture((f) => {
+test("handoff rejects stale delivery IDs and queued deliveries cannot finish early", () => fixture((f) => {
   dispatch(f.load(), f.herdr, "0001");
   const d = deliveryFor(f.task())!;
-  expect(() => handoff(f.load(), f.herdr, "0001", new Date(), { delivery: d.id })).toThrow(/Claim/);
+  expect(() => handoff(f.load(), f.herdr, "0001", new Date(), { delivery: "stale" })).toThrow(/Stale/);
   expect(() => claimTask(f.load(), "0001", "stale")).toThrow(/Stale/);
-  claimCurrent(f.root);
   f.herdr.state.agents[1]!.agent_status = "working";
   handoff(f.load(), f.herdr, "0001", new Date(), { delivery: d.id });
   const next = deliveryFor(f.task())!;
   expect(next.state).toBe("queued");
+  expect(() => handoff(f.load(), f.herdr, "0001", new Date())).toThrow(/queued/);
   expect(() => claimTask(f.load(), "0001", next.id)).toThrow(/queued/);
   expect(f.task().handoff).toEqual(["dev"]);
 }));
 
-test.each(["sending", "submitted"])("restart reconciles an old %s delivery without resending", (state) => fixture((f) => {
+test("legacy sending/uncertain deliveries normalize to failed and legacy submitted/claimed normalize to running", () => fixture((f) => {
   const now = new Date("2026-10-17T00:00:00Z");
-  writeTaskMeta(f.load(), f.task(), { delivery: { ...newDelivery("dev", "dispatch", now), state, sent_at: now.toISOString() } });
+  writeTaskMeta(f.load(), f.task(), { delivery: { ...newDelivery("dev", "dispatch", now), state: "sending", sent_at: now.toISOString() } });
+  expect(deliveryFor(f.task())!.state).toBe("failed");
+  writeTaskMeta(f.load(), f.task(), { delivery: { ...newDelivery("dev", "dispatch", now), state: "uncertain", sent_at: now.toISOString() } });
+  expect(deliveryFor(f.task())!.state).toBe("failed");
+  writeTaskMeta(f.load(), f.task(), { delivery: { ...newDelivery("dev", "dispatch", now), state: "submitted", sent_at: now.toISOString() } });
+  expect(deliveryFor(f.task())!.state).toBe("running");
+  // No 60s timeout flips running to uncertain.
   pumpQueue(f.load(), f.herdr, new Date(now.getTime() + 61_000));
-  expect(deliveryFor(f.task())!.state).toBe("uncertain");
+  expect(deliveryFor(f.task())!.state).toBe("running");
   expect(f.prompts()).toHaveLength(0);
-  claimTask(f.load(), "0001", deliveryFor(f.task())!.id);
-  expect(f.task().status).toBe("doing");
 }));
 
-test("a claimed agent that disappears requires reconciliation; retry uses a new token", () => fixture((f) => {
+test("a running agent that disappears becomes failed; retry uses a new token", () => fixture((f) => {
   dispatch(f.load(), f.herdr, "0001");
-  const old = claimCurrent(f.root);
+  const old = deliveryFor(f.task())!.id;
   f.herdr.state.agents = [];
   pumpQueue(f.load(), f.herdr);
-  expect(deliveryFor(f.task())!.state).toBe("uncertain");
+  expect(deliveryFor(f.task())!.state).toBe("failed");
   retryDelivery(f.load(), "0001");
   expect(deliveryFor(f.task())!.id).not.toBe(old);
   expect(() => claimTask(f.load(), "0001", old)).toThrow(/Stale/);
-  expect(() => retryDelivery(f.load(), "0001")).toThrow(/Only failed or uncertain/);
+  expect(() => retryDelivery(f.load(), "0001")).toThrow(/Only failed/);
 }));
 
-test("claimed deliveries reconcile against one agent snapshot per queue pass", () => fixture((f) => {
+test("running deliveries reconcile against one agent snapshot per queue pass", () => fixture((f) => {
   f.herdr.state.agents = [];
   for (const id of ["0001", "0002"]) {
     f.herdr.live(`dev-${id}`);
     const pane = f.herdr.state.agents.at(-1)!.pane_id!;
     const project = f.load(), task = project.tasks.find(task => task.id === id)!;
     writeTaskMeta(project, task, { status: "doing", execution: "task",
-      delivery: { ...newDelivery("dev", "dispatch", new Date()), state: "claimed", pane_id: pane } });
+      delivery: { ...newDelivery("dev", "dispatch", new Date()), state: "running", pane_id: pane } });
   }
   let reads = 0;
   const agentList = f.herdr.agentList;
   f.herdr.agentList = () => { reads++; return agentList(); };
   expect(pumpQueue(f.load(), f.herdr)).toEqual([]);
   expect(reads).toBe(2); // One reconciliation snapshot, one fresh sidebar snapshot.
-  expect(f.load().tasks.every(task => deliveryFor(task)?.state === "claimed")).toBe(true);
+  expect(f.load().tasks.every(task => deliveryFor(task)?.state === "running")).toBe(true);
 }));
 
 test.each(["archive", "reassign"])("%s invalidates an unsent assignment", (action) => fixture((f) => {
@@ -232,10 +234,9 @@ test("dependencies delay delivery, priority chooses the next eligible card", () 
   writeTask(f.root, "0001-a", taskMeta({ depends_on: ["0002"], priority: "P0" }));
   enqueueTask(f.load(), "0001");
   enqueueTask(f.load(), "0002");
-  expect(pumpQueue(f.load(), f.herdr)).toMatchObject([{ id: "0001", state: "queued" }, { id: "0002", state: "submitted" }]);
-  const d = claimCurrent(f.root, "0002");
-  handoff(f.load(), f.herdr, "0002", new Date(), { delivery: d });
-  expect(deliveryFor(f.task())!.state).toBe("submitted");
+  expect(pumpQueue(f.load(), f.herdr)).toMatchObject([{ id: "0001", state: "queued" }, { id: "0002", state: "running" }]);
+  handoff(f.load(), f.herdr, "0002", new Date());
+  expect(deliveryFor(f.task())!.state).toBe("running");
 }));
 
 test("pending history survives a restart and replays exactly once", () => fixture((f) => {
@@ -276,6 +277,6 @@ test("concurrent claim processes commit a single acknowledgement", async () => {
       return JSON.parse(output).duplicate;
     }));
     expect(results.sort()).toEqual([false, true]);
-    expect(deliveryFor(f.task())!.state).toBe("claimed");
+    expect(deliveryFor(f.task())!.state).toBe("running");
   } finally { f.cleanup(); }
 });

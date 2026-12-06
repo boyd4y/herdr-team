@@ -255,14 +255,14 @@ describe("CLI up / dispatch", () => {
   });
 
   for (const code of ["agent_prompt_stalled", "timeout"]) {
-    test(`daemon records an uncertain ${code} without re-sending`, () => {
+    test(`daemon records a failed ${code} without re-sending`, () => {
       withCLI((cli, root, calls) => {
         expect(cli("team", "up").code).toBe(0);
         const result = cli("dispatch", "0001");
         expect(result.stderr).toBe("");
         expect(result.code).toBe(0);
         expect(result.stderr).toBe("");
-        const delivery = waitForDelivery(root, "0001", d => d?.state === "uncertain");
+        const delivery = waitForDelivery(root, "0001", d => d?.state === "failed");
         expect(delivery?.reason).toContain(code);
         expect(loadProject(root).tasks.map((t) => t.status)).toEqual(["todo", "todo"]);
         expect(calls().filter((c) => c[0] === "agent" && c[1] === "prompt")).toHaveLength(1);
@@ -301,7 +301,7 @@ describe("CLI up / dispatch", () => {
       expect(loadProject(root).tasks.map((t) => t.status)).toEqual(["todo", "todo"]);
       expect(calls().some((c) => c[0] === "worktree")).toBe(false);
       expect(cli("daemon", "start").code).toBe(0);
-      waitForDelivery(root, "0002", d => d?.state === "submitted");
+      waitForDelivery(root, "0002", d => d?.state === "running");
       expect(loadProject(root).tasks.map((t) => t.status)).toEqual(["todo", "doing"]);
       expect(loadProject(root).tasks[0]?.meta.delivery).toBeUndefined();
     });
@@ -329,7 +329,7 @@ describe("CLI up / dispatch", () => {
       expect(result.code).toBe(0);
       expect(result.stdout).toContain("0001  dev  queued");
       expect(result.stdout).not.toContain("0002");
-      waitForDelivery(root, "0001", d => d?.state === "submitted");
+      waitForDelivery(root, "0001", d => d?.state === "running");
       expect(loadProject(root).tasks.map((t) => t.status)).toEqual(["doing", "todo"]);
       expect(calls().filter((c) => c[0] === "worktree" && c[1] === "create")).toHaveLength(1);
     });
@@ -358,7 +358,7 @@ describe("CLI up / dispatch", () => {
       expect(handed.code).toBe(0);
       expect(JSON.parse(handed.stdout).status).toBe("review");
       expect(JSON.parse(handed.stdout).prompted).toBe(false);
-      waitForDelivery(root, "0001", d => d?.state === "submitted");
+      waitForDelivery(root, "0001", d => d?.state === "running");
       expect(loadProject(root).tasks[0]?.status).toBe("review");
       expect(loadProject(root).tasks[1]?.status).toBe("todo");
     });

@@ -2,12 +2,12 @@ import { View, div, image, svg } from "gpui-kit";
 import { Button, Link, Popover, TextView, h_flex, v_flex } from "gpui-base";
 import { checking, closeOverlay, exec, focused, knownAgents, layout, nextCommand, openOverlay, panes, props, run, settings, spaces, terminals, theme, watchFolder, window } from "herdr";
 import { boardColumns, consoleBinding, filterInbox, flowNodes, groupIssues, INBOX_FILTERS, issueStatusLabel, iterationGroups, iterationVersion, listFilters, listTasks,
-  roleRows, sameTeam, scopedTerminals, serviceSpace, sortTasks, taskAssignee, taskDocument, taskFolder, taskReviewPhase, tasksForIteration, tasksWithIterations, teamSpace, waitingOn } from "./model.js";
+  roleRows, sameTeam, scopedTerminals, serviceSpace, sortTasks, taskAssignee, taskDeliveryNotice, taskDocument, taskFolder, taskReviewPhase, tasksForIteration, tasksWithIterations, teamSpace, waitingOn } from "./model.js";
 import { sample } from "./sample.js";
 import { absolutePath, childPath, pathKey, teamArgv } from "./platform.js";
 
 const ICON = name => `mods/workspace-chrome/${name}.svg`;
-const LABEL = { blocked: "Blocked", "needs input": "Needs input", error: "Error", working: "Working", done: "Done", idle: "Idle", unknown: "Unknown",
+const LABEL = { blocked: "Blocked", "needs input": "Needs input", error: "Error", failed: "Failed", queued: "Queued", working: "Working", done: "Done", idle: "Idle", unknown: "Unknown",
   next: "Next", ready: "Ready", assigned: "Assigned", "awaiting handoff": "Awaiting handoff", archive: "Archived", trash: "In Trash",
   doing: "In progress", todo: "Todo", review: "Review" };
 const label = status => LABEL[status] ?? status;
@@ -777,6 +777,24 @@ export default class TeamConsole extends View {
     });
   }
 
+  retryTask(task, cx) {
+    const binding = this.binding;
+    if (this.preview || !binding || binding.machine || this.taskAction?.busy) return;
+    const request = this.taskAction = { id: task.id, action: "retry", busy: true };
+    cx.notify();
+    cx.spawn(async cx => {
+      try {
+        const result = await team(["task", "retry", task.id, "--root", binding.root, "--json"], { cwd: binding.root, timeout: 15_000 });
+        teamJson(result, "task retry");
+        if (this.closed || this.binding !== binding) return;
+        if (this.taskAction === request) this.taskAction = null;
+        this.load(cx);
+      } catch (error) {
+        if (this.taskAction === request) this.taskAction = { ...request, busy: false, error: errorMessage(error) };
+      } finally { if (!this.closed) cx.notify(); }
+    });
+  }
+
   showRequirements(id, cx) {
     this.stopInboxWatch();
     this.section = "requirements";
@@ -837,8 +855,8 @@ export default class TeamConsole extends View {
     const live = scopedTerminals(demo?.terminals ?? terminals(), binding);
     const roles = roleRows(demo?.roles ?? this.roles, live);
     const inputColor = t.ansi3 ?? t.accent;
-    const color = status => status === "error" ? t.blocked : status === "needs input" ? inputColor : status === "ready" ? t.accent : status === "awaiting handoff" ? t.done
-      : status === "assigned" ? t.muted : t[status] ?? t.dim;
+    const color = status => status === "error" || status === "failed" ? t.blocked : status === "needs input" ? inputColor : status === "ready" ? t.accent : status === "awaiting handoff" ? t.done
+      : status === "assigned" || status === "queued" ? t.muted : t[status] ?? t.dim;
 
     // Small building blocks, in the shipped sidebar's vocabulary.
     const pill = (text, c) => div().flex_none().px(6).h(18).rounded(5).bg(c + "22").text_size(10.5).font_semibold().text_color(c)
@@ -856,12 +874,21 @@ export default class TeamConsole extends View {
         .child(div().flex_1().h(1).bg(t.border)));
     const detailMarkdown = (id, text) => TextView.markdown(id, text).w_full().selectable(true).scrollable(false);
     const statusColor = status => status === "doing" ? t.working : status === "review" ? t.accent : status === "blocked" ? t.blocked : status === "done" ? t.done : t.dim;
-    const workspaceFailure = task => taskFolder(task) === "current" && task.meta?.delivery?.state === "failed"
-      ? task.meta.delivery.reason || "Workspace request failed" : "";
-    const taskDisplayLabel = task => taskFolder(task) === "current" ? workspaceFailure(task) ? "Workspace failed" : taskReviewPhase(task) ?? label(task.status)
-      : ["archived", "cancelled", "deleted"].includes(task.status) ? null : label(task.status);
-    const taskDisplayColor = task => workspaceFailure(task) || taskFolder(task) === "current" && task.status === "review" && task.meta?.integration?.state === "blocked"
-      ? t.blocked : statusColor(task.status);
+    const deliveryNotice = task => taskDeliveryNotice(task);
+    const taskDisplayLabel = task => {
+      if (taskFolder(task) !== "current") return ["archived", "cancelled", "deleted"].includes(task.status) ? null : label(task.status);
+      const notice = deliveryNotice(task);
+      if (notice?.state === "failed") return "Failed";
+      if (notice?.state === "queued") return "Queued";
+      return taskReviewPhase(task) ?? label(task.status);
+    };
+    const taskDisplayColor = task => {
+      const notice = deliveryNotice(task);
+      if (notice?.state === "failed") return t.blocked;
+      if (notice?.state === "queued") return t.muted;
+      return taskFolder(task) === "current" && task.status === "review" && task.meta?.integration?.state === "blocked"
+        ? t.blocked : statusColor(task.status);
+    };
     const emptyState = (title, description, icon = this.teamIcon(), detail) => v_flex().w_full().flex_1().min_h(220)
       .px(22).py(32).gap(10).items_center().justify_center().text_center()
       .child(div().size(42).flex_none().rounded(12).bg(t.surface).border(1).border_color(t.border)
@@ -904,8 +931,9 @@ export default class TeamConsole extends View {
       if (report === "working") return svg(ICON("spinner")).size(14).flex_none().text_color(t.working).spin(900);
       if (report === "needs input") return div().size(14).flex_none().rounded(4).bg(inputColor + "26")
         .text_size(10.5).font_bold().text_color(inputColor).flex().items_center().justify_center().child("?");
-      if (report === "blocked" || report === "error") return div().size(14).flex_none().rounded(4).bg(t.blocked + "26")
+      if (report === "blocked" || report === "error" || report === "failed") return div().size(14).flex_none().rounded(4).bg(t.blocked + "26")
         .text_size(10.5).font_bold().text_color(t.blocked).flex().items_center().justify_center().child("!");
+      if (report === "queued") return div().size(10).m(2).flex_none().rounded(5).border(1.5).border_color(t.muted);
       return div().size(10).m(2).flex_none().rounded(5).bg(t.accent);
     };
 
@@ -983,7 +1011,15 @@ export default class TeamConsole extends View {
         .child(detailSection("task-assignment", "Assignment").max_w(570)
           .child(v_flex().px(8).py(7).gap(5).rounded(7).bg(t.surface)
             .child(steps(task))
-            .when(Boolean(workspaceFailure(task)), el => el.child(div().text_size(11.5).text_color(t.blocked).child(workspaceFailure(task))))
+            .when(Boolean(deliveryNotice(task)), el => {
+              const notice = deliveryNotice(task);
+              return h_flex().gap(8).items_center().flex_wrap()
+                .child(div().flex_1().min_w(0).text_size(11.5).text_color(notice.state === "failed" ? t.blocked : t.muted)
+                  .child(`${notice.label}: ${notice.reason}`))
+                .when(canEditTask && notice.retryable, row => row.child(actionButton("task-retry", "Retry", cx => this.retryTask(task, cx), false, action?.busy)));
+            })
+            .when(canEditTask && !deliveryNotice(task) && folder === "current" && task.status === "blocked", el =>
+              h_flex().gap(8).items_center().child(actionButton("task-retry", "Retry", cx => this.retryTask(task, cx), false, action?.busy)))
             .when(Boolean(task.dependsOn?.length), el => el.child(div().text_size(11).text_color(t.dim)
               .child(`Depends on ${task.dependsOn.map(id => `#${id}`).join(", ")}${routeNote(task) ? " · not finished" : ""}`)))))
         // Selecting text must not drag a popped-out window.
@@ -1008,10 +1044,13 @@ export default class TeamConsole extends View {
     // A. List: narrow-sidebar rows, explicit status filters and attention order.
     const taskRow = task => {
       const owner = taskAssignee(task, roles, this.agentPrograms);
-      const needsInput = taskReport(task) === "needs input";
+      const report = taskReport(task);
+      const notice = deliveryNotice(task);
+      const needsInput = report === "needs input";
+      const notHandedOff = report === "awaiting handoff" && task.status === "doing";
       owner.name = visibleRole(owner.name);
       return v_flex().id(`task-${task.id}`).px(6).py(7).gap(4).rounded(6).min_w(0)
-        .tooltip([`#${task.id} · ${task.title}`, taskDisplayLabel(task), task.iteration, needsInput && "Needs input", assigneeTooltip(owner)].filter(Boolean).join("\n"))
+        .tooltip([`#${task.id} · ${task.title}`, taskDisplayLabel(task), notice?.reason, task.iteration, needsInput && "Needs input", notHandedOff && "Done · Not handed off", assigneeTooltip(owner)].filter(Boolean).join("\n"))
         .hover(s => s.bg(t.hover))
         .on_click((_e, cx) => this.select(task.id, cx))
         .child(h_flex().gap(8).items_center().min_w(0)
@@ -1023,7 +1062,10 @@ export default class TeamConsole extends View {
           .child(div().flex_none().font_family(mono).text_color(t.dim).child(`#${task.id}`))
           .child(assignee(owner))
           .when(needsInput, el => el.child(div().flex_none().text_color(inputColor).child("Needs input")))
-          .child(div().flex_none().text_color(taskDisplayColor(task)).child(taskDisplayLabel(task))));
+          .when(notHandedOff, el => el.child(div().flex_none().text_color(inputColor).child("Not handed off")))
+          .child(div().flex_none().text_color(taskDisplayColor(task)).child(taskDisplayLabel(task))))
+        .when(Boolean(notice?.reason), el => el.child(div().pl(22).min_w(0).truncate().text_size(10.5)
+          .text_color(notice.state === "failed" ? t.blocked : t.muted).child(notice.reason)));
     };
     const filters = listFilters(iterationTasks);
     const activeFilter = filters.some(filter => filter.status === this.filter) ? this.filter : "all";
@@ -1048,9 +1090,13 @@ export default class TeamConsole extends View {
 
     // B. Board: one card in its recorded status column, with its current assignee.
     const card = task => {
-      const next = visibleRole(task.handoff?.[0]), phase = workspaceFailure(task) ? "Workspace failed" : taskReviewPhase(task);
-      const needsInput = taskReport(task) === "needs input";
-      const note = needsInput ? "Needs input" : phase ?? (routeNote(task) || (next ? `Next: ${next}` : ""));
+      const next = visibleRole(task.handoff?.[0]);
+      const notice = deliveryNotice(task);
+      const report = taskReport(task);
+      const needsInput = report === "needs input";
+      const notHandedOff = report === "awaiting handoff" && task.status === "doing";
+      const phase = notice ? `${notice.label}: ${notice.reason}` : taskReviewPhase(task);
+      const note = needsInput ? "Needs input" : notHandedOff ? "Done · Not handed off" : phase ?? (routeNote(task) || (next ? `Next: ${next}` : ""));
       const owner = taskAssignee(task, roles, this.agentPrograms);
       owner.name = visibleRole(owner.name);
       return v_flex().id(`card-${task.id}`).min_w(0).p(8).gap(6).rounded(6).bg(t.background).border(1)
@@ -1062,7 +1108,7 @@ export default class TeamConsole extends View {
         .child(h_flex().gap(5).items_center().min_w(0).child(assignee(owner, true))
           .when(task.priority === "P0" || task.priority === "P1", el => el.child(pill(task.priority, priorityColor(task.priority)))))
         .when(Boolean(note), el => el.child(div().min_w(0).text_size(10.5).line_height(1.35)
-          .text_color(needsInput ? inputColor : phase ? taskDisplayColor(task) : t.muted).child(note)))
+          .text_color(needsInput || notHandedOff ? inputColor : notice?.state === "failed" ? t.blocked : notice?.state === "queued" ? t.muted : phase ? taskDisplayColor(task) : t.muted).child(note)))
         .child(h_flex().gap(6).items_center().flex_wrap().min_w(0)
           .child(div().flex_none().font_family(mono).text_size(10).text_color(t.dim).child(`#${task.id}`))
           .when(Boolean(task.iteration), el => el.child(iterationTag(`board-iteration-${task.id}`, task.iteration))));
@@ -1251,7 +1297,6 @@ export default class TeamConsole extends View {
         .child(div().min_w(0).truncate().text_size(11).text_color(t.muted).child(metadata));
     };
     const email = inbox.filter(emailMessage);
-    const deliveries = inbox.filter(row => !emailMessage(row));
     const inboxSegment = (id, text, on, action) => Button.new(id).flex_none().px(narrowHeader ? 4 : 7).h(22).rounded(5)
       .text_size(11.5).font_medium().text_color(on ? t.foreground : t.muted)
       .accessibility_label(on ? `${text}, selected` : text)
@@ -1266,18 +1311,16 @@ export default class TeamConsole extends View {
         .flex_wrap().justify_end().gap(2).p(2).rounded(7).bg(t.raised)
         .children(INBOX_FILTERS.map(([status, name]) => inboxSegment(`inbox-filter-${status}`, name, this.inboxFilter === status,
           cx => { this.inboxFilter = status; cx.notify(); }))));
-    const inboxList = v_flex().min_w(0).gap(12).when(!inbox.length, el => el.flex_1().min_h(0))
+    const inboxList = v_flex().min_w(0).gap(12).when(!email.length, el => el.flex_1().min_h(0))
       .child(inboxControls)
       .when(Boolean(email.length), el => el.child(v_flex().min_w(0).gap(4).child(heading("Email", email.length))
         .children(email.map(inboxRow))))
-      .when(Boolean(deliveries.length), el => el.child(v_flex().min_w(0).gap(4)
-        .child(heading("Internal messages", deliveries.length)).children(deliveries.map(inboxRow))))
-      .when(!inbox.length, el => el.child(this.inboxError && !this.preview
+      .when(!email.length, el => el.child(this.inboxError && !this.preview
         ? emptyState("Inbox unavailable", this.inboxError)
         : this.inboxLoading && !inboxRows.length && !this.preview ? emptyState("Loading Inbox…", "Reading messages.")
         : this.inboxFilter !== "all" && inboxRows.length ? emptyState("No matching messages", "Choose another read filter.", ICON("search"))
         : this.inboxFolder === "trash" ? emptyState("Trash is empty", "Email that could not be routed appears here.")
-        : emptyState("Inbox is empty", "Email and internal messages for this team appear here.")));
+        : emptyState("Inbox is empty", "External email for this team appears here.")));
     const inboxMessagePage = selection => {
       const row = { ...selection.row, ...selection.content };
       const key = row.delivery ?? row.id;

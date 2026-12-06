@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { childPath, pathKey, teamArgv } from "../desktop/mods/herdr-team/platform.js";
 import { teamArgv as agentsArgv } from "../desktop/mods/herdr-team-agents/platform.js";
 import { boardColumns, consoleBinding, filterInbox, flowNodes, groupIssues, groupTasks, iterationGroups, iterationOptions, listFilters, listTasks,
-  requirementsForIteration, roleRows, sameTeam, scopedTerminals, serviceSpace, sortTasks, taskAssignee, taskDocument, taskFolder, taskReviewPhase, tasksForIteration, tasksWithIterations, teamSpace, waitingOn } from "../desktop/mods/herdr-team/model.js";
+  requirementsForIteration, roleRows, sameTeam, scopedTerminals, serviceSpace, sortTasks, taskAssignee, taskDeliveryNotice, taskDocument, taskFolder, taskReviewPhase, tasksForIteration, tasksWithIterations, teamSpace, waitingOn } from "../desktop/mods/herdr-team/model.js";
 
 test("Service panels use the window's machine and only open local team and feature scopes", () => {
   const record = { root: "/project", space: "main", machine: null };
@@ -292,8 +292,30 @@ test("the flow uses only the current delivery, even when an older session is blo
   assert.deepEqual(flow(merging, [{ ...current, status: "blocked" }]), ["assigned", "next"]);
   assert.deepEqual(flow(task, [old, other, { ...current, status: "done" }]), ["awaiting handoff", "next"]);
   assert.deepEqual(flow(task, [old, other]), ["assigned", "next"]);
-  assert.deepEqual(flow({ ...task, meta: { delivery: { ...delivery, state: "queued" } } }, [old, current]), ["assigned", "next"]);
+  assert.deepEqual(flow({ ...task, meta: { delivery: { ...delivery, state: "queued", reason: "Agent is working" } } }, [old, current]), ["queued", "next"]);
+  assert.deepEqual(flow({ ...task, meta: { delivery: { ...delivery, state: "failed", reason: "Agent exited" } } }, [old, current]), ["failed", "next"]);
+  assert.deepEqual(taskDeliveryNotice({ ...task, meta: { delivery: { ...delivery, state: "queued", reason: "Agent is working" } } }), {
+    state: "queued", label: "Queued", reason: "Agent is working", retryable: false,
+  });
+  assert.deepEqual(taskDeliveryNotice({ ...task, meta: { delivery: { ...delivery, state: "failed", reason: "Agent exited" } } }), {
+    state: "failed", label: "Failed", reason: "Agent exited", retryable: true,
+  });
+  assert.deepEqual(taskDeliveryNotice({ ...task, meta: { delivery: { ...delivery, state: "uncertain", reason: "Legacy uncertain" } } }), {
+    state: "failed", label: "Failed", reason: "Legacy uncertain", retryable: true,
+  });
   assert.equal(task.status, "doing");
+});
+
+test("resident lead terminal matches multiple concurrent review tasks without a single delivery label", () => {
+  const leadTerminal = {
+    address: "t-lead", status: "working", program: { agent: true },
+    labels: { "team.role": "lead", "team.session": "resident", "team.runtime": "desktop", "herdr.space": "main" },
+  };
+  const roles = roleRows([{ name: "lead", kind: "claude" }], [leadTerminal]);
+  const taskA = { id: "0057", role: "lead", status: "review", handoff: [], meta: { delivery: { id: "d1", role: "lead", state: "running", runtime: "desktop", space: "main", terminal: "t-lead" } } };
+  const taskB = { id: "0058", role: "lead", status: "review", handoff: [], meta: { delivery: { id: "d2", role: "lead", state: "running", runtime: "desktop", space: "main", terminal: "t-lead" } } };
+  assert.equal(flowNodes(taskA, roles)[0].status, "working");
+  assert.equal(flowNodes(taskB, roles)[0].status, "working");
 });
 
 test("list sections and dependencies follow task records", () => {

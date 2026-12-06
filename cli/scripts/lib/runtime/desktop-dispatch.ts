@@ -18,7 +18,6 @@ import { logDaemon } from "./daemon-log.ts";
 import { confirmedFeatures, deliveredTask, dispatchFeature, scopeFor } from "../team/features.ts";
 import { checkoutFor, desktopWorktrees } from "./desktop-worktrees.ts";
 import { cleanDesktopTasks } from "./desktop-cleanup.ts";
-import { inboxReceipts } from "../dispatch/inbox.ts";
 
 export interface DesktopTaskRuntime extends TaskRuntime {
   clean(...ids: string[]): CleanupResult[];
@@ -160,8 +159,11 @@ export function desktopTaskRuntime(project: Project, client: DesktopClient, call
     return { target: destination, status, canSubmit, submit(prompt: string) {
       if (!canSubmit) throw new DeliveryRejected("Receiver is not ready for delivery");
       let receipt: { started?: boolean | null } | null;
+      let labeled = false;
+      const previousLabels = labels
+        ? Object.fromEntries(Object.keys(labels).map(key => [key, terminal.labels[key] ?? ""]))
+        : undefined;
       try {
-        if (labels) client.rpc("terminal.label", { terminal: terminal.address, labels });
         const current = client.rpc<DesktopTerminal>("terminal.get", { terminal: terminal.address });
         const sameProcess = current.pid && current.pid === terminal.pid && current.argv[0] === terminal.argv[0] &&
           current.cwd === terminal.cwd && current.foreground?.pid === terminal.foreground?.pid &&
@@ -171,9 +173,16 @@ export function desktopTaskRuntime(project: Project, client: DesktopClient, call
         if (!belongs(current) || current.address !== terminal.address || !sameProcess || !sameRole || !acceptsDelivery(current.status?.state)) {
           throw new DeliveryRejected(CORE_RECEIVER_CHANGED);
         }
+        if (labels) {
+          client.rpc("terminal.label", { terminal: terminal.address, labels });
+          labeled = true;
+        }
         receipt = client.rpc("terminal.send", { terminal: terminal.address, text: prompt, ...callerOptions });
       } catch (error) {
         if (error instanceof DesktopError && ["blocked", "status_mismatch", "finished", "not_found", "invalid_params"].includes(error.kind ?? "")) {
+          if (labeled && previousLabels) {
+            try { client.rpc("terminal.label", { terminal: terminal.address, labels: previousLabels }); } catch { /* Best-effort rollback. */ }
+          }
           throw new DeliveryRejected(error.message);
         }
         throw error;
@@ -226,9 +235,6 @@ export function desktopTaskRuntime(project: Project, client: DesktopClient, call
         throw new DesktopError(`Multiple task receivers for ${role.name}/${task.id}; inspect before retrying`);
       }
       if (resident && !existing) return;
-      if (!resident && !existing && delivery.phase === "handoff" && inboxReceipts(task).some(receipt => receipt.role === role.name)) {
-        throw new DesktopError("The task's previous conversation is unavailable; restore it before retrying the handoff");
-      }
       const repo = taskRepo(fresh, task);
       const offset = role.cwd ? relative(repo, resolve(fresh.root, role.cwd)) : "";
       if (outsideRoot(offset)) throw new DesktopError("Role cwd is outside the task repository");
@@ -252,7 +258,7 @@ export function desktopTaskRuntime(project: Project, client: DesktopClient, call
         if (!resident && taskSpace && existing.labels["herdr.space"] !== taskSpace.space) {
           attachTaskTerminal(client, existing, taskSpace.space, binding.space);
         }
-        return existingReceiver(existing, { "team.task": task.id, "team.delivery": delivery.id });
+        return existingReceiver(existing, resident ? undefined : { "team.task": task.id, "team.delivery": delivery.id });
       }
       // First assignment travels in native argv. No initialization turn or readiness polling is needed.
       const key = createHash("sha256").update(`${binding.root}\0${binding.space}\0${task.id}\0${role.name}\0${delivery.id}`).digest("hex").slice(0, 20);
@@ -282,13 +288,27 @@ export function desktopTaskRuntime(project: Project, client: DesktopClient, call
     alive(delivery) {
       const terminal = list().find(terminal => terminal.address === delivery.terminal);
       const role = project.roles.find(role => role.name === delivery.role);
-      return Boolean(terminal && role && terminal.labels["team.delivery"] === delivery.id &&
-        (!delivery.process_id || terminal.pid === delivery.process_id) && programMatches(terminal, role));
+      if (!terminal || !role || (delivery.process_id && terminal.pid !== delivery.process_id) || !programMatches(terminal, role)) return false;
+      if (terminal.labels["team.session"] === "resident") {
+        return terminal.labels["team.role"] === delivery.role;
+      }
+      return terminal.labels["team.delivery"] === delivery.id;
     },
     authorize(task, delivery) {
       if (!caller) throw new DesktopError("Only the assigned terminal can act on this delivery");
       taskSpaces = desktopTaskSpaces(client, binding);
       const terminal = client.rpc<DesktopTerminal>("terminal.get", { terminal: caller.address });
+      const role = project.roles.find(item => item.name === task.role);
+      const resident = !taskScoped(task, role);
+      if (resident) {
+        if (!belongs(terminal) || terminal.labels["team.session"] !== "resident" || terminal.labels["team.role"] !== task.role ||
+            delivery && (delivery.runtime !== "desktop" || delivery.space !== binding.space ||
+              delivery.terminal && delivery.terminal !== caller.address ||
+              delivery.process_id && terminal.pid !== delivery.process_id)) {
+          throw new DesktopError("Only this delivery's assigned Core terminal may claim or hand off the task");
+        }
+        return;
+      }
       if (!delivery || delivery.runtime !== "desktop" || delivery.space !== binding.space || delivery.terminal !== caller.address ||
           !belongs(terminal) || terminal.labels["team.task"] !== task.id || terminal.labels["team.role"] !== task.role ||
           terminal.labels["team.delivery"] !== delivery.id || delivery.process_id && terminal.pid !== delivery.process_id) {

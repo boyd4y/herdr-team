@@ -3,7 +3,13 @@ import { join } from "node:path";
 import { TASK_BODY, type Project, type TaskCard } from "../shared/types.ts";
 
 const RECORD_HEADING = /^##\s*(?:History|\u6d41\u8f6c\u8bb0\u5f55)\s*$/m;
-export const HANDOFF_SUMMARY_LIMIT = 400;
+export const HANDOFF_SUMMARY_LIMIT = 1200;
+
+export function clipSummary(value: string, limit = HANDOFF_SUMMARY_LIMIT): string {
+  const chars = Array.from(value.trim());
+  if (chars.length <= limit) return chars.join("");
+  return `${chars.slice(0, Math.max(1, limit - 1)).join("").trimEnd()}…`;
+}
 
 export function taskDescription(body: string): string {
   const heading = RECORD_HEADING.exec(body);

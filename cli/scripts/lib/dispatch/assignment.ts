@@ -11,7 +11,7 @@ export function assignmentPrompt(team: string, roleBody: string, card: TaskCard,
   const agreement = root === undefined ? "TEAM.md" : join(root, "TEAM.md");
   const revision = createHash("sha256").update(team).digest("hex").slice(0, 12);
   return [
-    "If this conversation already has the herdr-team skill and project instructions, reuse them and reload only what changed. In a new session, read the installed herdr-team SKILL.md and only the \"收到任务\" section of references/handoff.md. The task file and the Inbox delivery define the scope, so skip other references unless the work needs them. Read only the code the task touches, using searches and line ranges instead of whole files.",
+    "If this conversation already has the herdr-team skill and project instructions, reuse them and reload only what changed. In a new session, read the installed herdr-team SKILL.md and only the \"收到任务\" section of references/handoff.md. The assignment below and the task file define the scope, so skip other references unless the work needs them. Read only the code the task touches, using searches and line ranges instead of whole files.",
     `Team agreement: ${agreement} (revision ${revision}). Read it if this revision is new to the conversation.`,
     "",
     roleBody.trim(),
@@ -25,7 +25,7 @@ export function assignmentPrompt(team: string, roleBody: string, card: TaskCard,
     ] : []),
     `You now own task ${card.id}: ${card.title}`,
     `Current role: ${card.role}; remaining owners: ${card.handoff.join(" → ") || "none"}`,
-    `Handoff summary: at most ${HANDOFF_SUMMARY_LIMIT} characters. Give the result, key validation and next action. Link to details. After a successful handoff, give a short status update in chat.`,
+    `When finished, run the handoff command with a concise summary (result, key validation, and any next action; longer summaries are trimmed at ${HANDOFF_SUMMARY_LIMIT} characters).`,
     ...(!card.handoff.length && !review && !pr ? [
       "This is the final role for the recorded task. For ordinary delivery, use handoff with --summary to finish. If the task requires review of a commit, ask lead to assign a reviewer first.",
     ] : []),

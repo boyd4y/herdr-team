@@ -321,6 +321,8 @@ function editTaskLocked(project: Project, id: string, patch: EditOptions, force:
   if (patch.role !== undefined && patch.role !== card.role ||
       patch.status !== undefined && (patch.status === "todo" || patch.status !== "done" && isTerminal(patch.status))) {
     Object.assign(meta, clearedAssignment);
+  } else if (patch.status === "blocked") {
+    meta["delivery"] = null;
   }
   if (Object.keys(meta).length > 0) writeTaskMeta(project, card, meta);
 

@@ -214,8 +214,8 @@ export function dispatch(project: Project, herdr: Herdr | TaskRuntime, id: strin
   const fresh = loadProject(project.root);
   const task = findTask(fresh, id), delivery = deliveryFor(task)!;
   return [{ id, role: task.role,
-    action: delivery.state === "submitted" || delivery.state === "claimed" ? "dispatched"
-      : delivery.state === "uncertain" || delivery.state === "failed" ? delivery.state
+    action: delivery.state === "running" ? "dispatched"
+      : delivery.state === "failed" ? "failed"
       : task.dependsOn.some((dep) => !fresh.tasks.some((t) => t.id === dep && t.status === "done")) ? "waiting-on-deps" : "queued",
     ...(delivery.reason ? { reason: delivery.reason } : {}),
     ...(delivery.state !== "failed" && taskScoped(task, project.roles.find((r) => r.name === task.role)) ? {

@@ -22,7 +22,7 @@ export function sampleConsole(state: ConsoleState, elapsedMs = 0) {
   const queued = new Date(now.getTime() - (elapsedMs % 5000) - 2000).toISOString();
   const sending = [1, 5, 7].includes(phase);
   if (phase !== 9) main.meta.delivery = { id: "sample-delivery-0083", role: owner, phase: owner === "dev" ? "dispatch" : "handoff",
-    state: sending ? "submitted" : "claimed", queued_at: queued, sent_at: queued };
+    state: sending ? "queued" : "running", queued_at: queued, sent_at: queued };
   if (owner !== "dev") main.meta.review = { commit, developer: "dev", reviewer: owner,
     reviewers: owner === "test" ? ["test"] : ["test", "doc"] };
   main.body = "Persist each project's complete agent presets.\n\nAcceptance\n"
@@ -39,7 +39,7 @@ export function sampleConsole(state: ConsoleState, elapsedMs = 0) {
   waiting.body = "Document installation, the first task, and how to contribute.";
   const blocked = card("0082", "Check narrow terminal navigation", "test", "blocked", ["doc"]);
   blocked.meta.review = { commit, developer: "dev", reviewer: "test", reviewers: ["test"] };
-  blocked.meta.delivery = { id: "sample-delivery-0082", role: "test", phase: "handoff", state: "claimed", queued_at: queued,
+  blocked.meta.delivery = { id: "sample-delivery-0082", role: "test", phase: "handoff", state: "running", queued_at: queued,
     reason: "Choose the expected keyboard behavior before continuing" };
   blocked.body = "Verify navigation on the shared test host. The host is unavailable.\n\n## History\n- 10:31  dev → test\n- 10:32  test recorded a test environment outage\n";
   const project: Project = { root: "/sample/herdr-team", herdrDir: "/sample/herdr-team/.herdr", hasTeamFile: true,

@@ -2,7 +2,7 @@ import { basename } from "node:path";
 import { sanitize } from "../shared/text.ts";
 import { reviewFor, taskScoped } from "../tasks/verification.ts";
 import { roleAgents, projectAgents } from "../dispatch/team-scope.ts";
-import { deliveryState } from "../dispatch/delivery.ts";
+import { deliveryFor, deliveryState } from "../dispatch/delivery.ts";
 import type { AgentInfo, Herdr } from "../runtime/herdr.ts";
 import { findInconsistencies, roleStatusesFrom, integrationStatus, formatReport, formatTaskDetail, type Inconsistency, type RoleStatus } from "./status.ts";
 import { isTaskInactive, taskDisposition, type Project, type TaskCard } from "../shared/types.ts";
@@ -154,15 +154,14 @@ export function taskFlow(task: TaskCard, project: Project, model: ConsoleModel):
   if (disposition) active = "inactive";
   else if (task.status === "done") active = "done";
   else if (task.status === "blocked" || integration?.state === "blocked") active = "blocked";
-  else if (delivery === "uncertain" || delivery === "invalid" || integration?.state === "invalid") active = "attention";
+  else if (delivery === "failed" || delivery === "invalid" || integration?.state === "invalid") active = "attention";
   else if (integration) active = integration.state === "running" || integration.state === "done" ? integration.state : "waiting";
-  else if (delivery === "sending" || delivery === "submitted") active = "sending";
-  else if (delivery === "queued") active = "waiting";
+  else if (delivery === "queued") active = deliveryFor(task)?.phase === "handoff" ? "sending" : "waiting";
   else if (live?.agent_status === "blocked") active = "input";
   else if (live?.agent_status === "working") active = "running";
   const labels: Record<FlowState, string> = { done: "Done", running: "Running", waiting: "Waiting", sending: "Delivering",
-    input: "Needs input", attention: "Needs review", blocked: integration?.state === "blocked" ? "Merge blocked" : "Blocked",
-    idle: delivery === "claimed" ? "Claimed" : "Ready", inactive: disposition === "deleted" ? "In Trash" : "Archived" };
+    input: "Needs input", attention: "Delivery failed", blocked: integration?.state === "blocked" ? "Merge blocked" : "Blocked",
+    idle: delivery === "running" ? "Assigned" : "Ready", inactive: disposition === "deleted" ? "In Trash" : "Archived" };
   return { current, nodes: participants.map((name, i) => {
     const kind = integration && i === participants.length - 1 ? "integration" : "role";
     const role = kind === "role" && project.roles.find(role => role.name === name);
@@ -197,9 +196,7 @@ function pendingCounts(tasks: TaskCard[]): PendingCounts {
     }
     switch (deliveryState(task)) {
       case "queued": counts.waiting++; break;
-      case "sending":
-      case "submitted": counts.delivering++; break;
-      case "claimed": counts.claimed++; break;
+      case "running": counts.claimed++; break;
     }
   }
   return counts;
@@ -207,7 +204,7 @@ function pendingCounts(tasks: TaskCard[]): PendingCounts {
 
 const LINE_STATUS_ORDER = ["doing", "review", "todo"] as const;
 
-const NEEDS_ATTENTION = new Set(["agent-missing", "maybe-finished", "delivery-uncertain", "integration-blocked", "agent-ambiguous"]);
+const NEEDS_ATTENTION = new Set(["agent-missing", "maybe-finished", "delivery-failed", "delivery-uncertain", "integration-blocked", "agent-ambiguous"]);
 
 export function formatStatusLine(model: ConsoleModel, tasks: readonly TaskCard[] = model.tasks): string {
   const counts = LINE_STATUS_ORDER.map((status) => ({

@@ -98,14 +98,13 @@ test("native events wake queued work when a busy receiver becomes idle without t
     expect(deliveryFor(loadProject(f.root).tasks[0]!)?.state).toBe("queued");
     h.state.agents[0]!.agent_status = "idle";
     notifyConsoleHerdr();
-    await until(() => deliveryFor(loadProject(f.root).tasks[0]!)?.state === "submitted");
+    await until(() => deliveryFor(loadProject(f.root).tasks[0]!)?.state === "running");
     expect(h.calls.filter(call => call.startsWith("agent prompt"))).toHaveLength(1);
     await Bun.sleep(180);
     expect(h.calls.filter(call => call.startsWith("agent prompt"))).toHaveLength(1);
-    claimCurrent(f.root);
     h.state.agents = [];
     notifyConsoleHerdr();
-    await until(() => deliveryFor(loadProject(f.root).tasks[0]!)?.state === "uncertain");
+    await until(() => deliveryFor(loadProject(f.root).tasks[0]!)?.state === "failed");
   } finally { app.dispose(); events.close(); await screen.dispose(); f.cleanup(); }
 });
 
@@ -141,19 +140,22 @@ test("Herdr notices are isolated by socket context", async () => {
   }
 });
 
-test("submitted delivery deadlines reconcile without a periodic poll, and timers stop on disposal", async () => {
+test("running deliveries do not time out into uncertain on a 60s clock, and timers stop on disposal", async () => {
   const f = makeProject(); twoResidentRoles(f.root); writeTask(f.root, "0001-timeout", taskMeta());
-  const p = loadProject(f.root), d = newDelivery("dev", "dispatch", new Date(Date.now() - 59_800));
-  writeTaskMeta(p, p.tasks[0]!, { delivery: { ...d, state: "submitted" } });
+  const p = loadProject(f.root), d = newDelivery("dev", "dispatch", new Date(Date.now() - 120_000));
+  writeTaskMeta(p, p.tasks[0]!, { delivery: { ...d, state: "running" } });
   const h = runningWorkspace(); let ticks = 0;
   const screen = await createTestRenderer({ width: 100, height: 30 });
   const app = mountConsole(screen.renderer, { initial: loadProject(f.root), load: () => loadProject(f.root), herdr: h,
     intervalMs: 0, showAll: false, nextDeadline: nextQueueDeadline, tick: () => { ticks++; pumpQueue(p, h); } });
   try {
-    await until(() => deliveryFor(loadProject(f.root).tasks[0]!)?.state === "uncertain");
-    expect(ticks).toBe(2);
-    app.dispose(); await Bun.sleep(80);
-    expect(ticks).toBe(2);
+    expect(nextQueueDeadline(loadProject(f.root))).toBeUndefined();
+    await Bun.sleep(80);
+    expect(deliveryFor(loadProject(f.root).tasks[0]!)?.state).toBe("running");
+    app.dispose();
+    const after = ticks;
+    await Bun.sleep(80);
+    expect(ticks).toBe(after);
     expect(h.calls.filter(call => call.startsWith("agent prompt"))).toHaveLength(0);
   } finally { app.dispose(); await screen.dispose(); f.cleanup(); }
 });

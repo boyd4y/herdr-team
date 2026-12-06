@@ -1,5 +1,5 @@
 import { acceptanceFor, reviewFor, commitId, git, integrationFor, taskRepo, verifyCheckout } from "./verification.ts";
-import { HANDOFF_SUMMARY_LIMIT, stamp } from "./records.ts";
+import { clipSummary, stamp } from "./records.ts";
 import { join } from "node:path";
 import type { CleanupResult } from "../dispatch/cleanup.ts";
 import { taskRuntime, type TaskRuntime } from "../dispatch/runtime.ts";
@@ -7,7 +7,6 @@ import type { Herdr } from "../runtime/herdr.ts";
 import { randomUUID } from "node:crypto";
 import { loadProject } from "../team/project.ts";
 import { completedDeliveries, deliveryFor, newDelivery } from "../dispatch/delivery.ts";
-import { inboxReceipt, inboxReceipts } from "../dispatch/inbox.ts";
 import { commitTaskTransition, flushTaskHistory, pumpQueue } from "../dispatch/queue.ts";
 import { withTeamLock } from "../runtime/state.ts";
 import { findTask, TaskError } from "./cards.ts";
@@ -17,8 +16,8 @@ import { assertPullRequest, attachTestedPullRequest, prDecisionFor, pullRequestF
 export interface HandoffOptions {
   summary?: string;
   delivery?: string;
-  commit?: string;
-  accept?: string;
+  commit?: string | boolean;
+  accept?: string | boolean;
   reject?: boolean;
   pr?: string;
   github?: GitHub;
@@ -65,7 +64,7 @@ export function handoff(
     const current = findTask(loadProject(project.root), id), d = deliveryFor(current);
     if (d?.id === result.delivery) {
       result.queueState = d.state;
-      result.prompted = ["submitted", "claimed"].includes(d.state);
+      result.prompted = d.state === "running";
       result.note += ` Delivery ${d.state}${d.reason ? `: ${d.reason}` : "."}`;
     }
   }
@@ -95,10 +94,16 @@ function handoffLocked(
   if (currentDelivery) herdr.assertDelivery(currentDelivery);
   herdr.authorize?.(card, currentDelivery);
   if (integrationFor(card)) throw new TaskError("This task already awaits integration; use merge or explicitly reassign it for new review");
-  if (currentDelivery && (options.delivery !== currentDelivery.id || currentDelivery.state !== "claimed")) {
-    throw new TaskError("Claim the current delivery first, then hand off with its --delivery ID");
+  if (currentDelivery) {
+    if (options.delivery !== undefined && options.delivery !== currentDelivery.id) {
+      throw new TaskError("Stale delivery ID; no changes made");
+    }
+    if (currentDelivery.state !== "running") {
+      throw new TaskError(`Cannot hand off a ${currentDelivery.state} delivery`);
+    }
+  } else if (options.delivery) {
+    throw new TaskError("Stale delivery ID; no changes made");
   }
-  if (!currentDelivery && options.delivery) throw new TaskError("Stale delivery ID; no changes made");
   if (isTaskInactive(card)) {
     throw new TaskError(`${id} is already terminal (${card.status}); cannot hand off`);
   }
@@ -107,11 +112,9 @@ function handoffLocked(
 
   if (card.meta.workflow != null) throw new TaskError("Workflow snapshots are no longer supported; ask lead to cancel this assignment and create an explicit task chain");
 
-  const summary = options.summary?.trim();
-  if (summary !== undefined && !summary) throw new TaskError("Delivery summary cannot be empty; omit --summary to hand off without one");
-  if (summary !== undefined && Array.from(summary).length > HANDOFF_SUMMARY_LIMIT) {
-    throw new TaskError(`Delivery summary exceeds ${HANDOFF_SUMMARY_LIMIT} characters. Keep the result, key validation, and any next action. Link to detailed evidence, then retry the same delivery.`);
-  }
+  const rawSummary = options.summary?.trim();
+  if (rawSummary !== undefined && !rawSummary) throw new TaskError("Delivery summary cannot be empty; omit --summary to hand off without one");
+  const summary = rawSummary === undefined ? undefined : clipSummary(rawSummary);
   const summaryReceipt = { summarySaved: summary !== undefined, taskPath: join(project.herdrDir, card.dir, TASK_BODY) };
   const deliveryNote = summary === undefined ? " No delivery summary supplied." : " Delivery summary appended to task.md.";
   const operation = currentDelivery?.id ?? randomUUID();
@@ -123,22 +126,23 @@ function handoffLocked(
     withTeamLock(project, "queue", () => {
       const fresh = loadProject(project.root), current = findTask(fresh, id);
       if (JSON.stringify(current.meta) !== originalMeta) throw new TaskError("Task changed during handoff; inspect its delivery and PR before retrying");
-      commitTaskTransition(fresh, current, { ...patch, completed_deliveries: completed,
-        ...(currentDelivery ? { inbox_receipts: [...inboxReceipts(current), inboxReceipt(card, currentDelivery)] } : {}) },
+      commitTaskTransition(fresh, current, { ...patch, completed_deliveries: completed },
         `${text}\n<!-- team-operation:handoff-${operation} -->`);
     });
   };
 
   const from = card.role;
   const previousStatus = card.status;
-  if ([options.commit !== undefined, options.accept !== undefined, options.reject === true].filter(Boolean).length > 1) {
+  const hasCommit = options.commit !== undefined && options.commit !== false;
+  const hasAccept = options.accept !== undefined && options.accept !== false;
+  if ([hasCommit, hasAccept, options.reject === true].filter(Boolean).length > 1) {
     throw new TaskError("Use only one of --commit, --accept, or --reject");
   }
   const review = reviewFor(card);
   const shared = featureWorkspace(card);
   const prFlow = usesPullRequest(card), testing = testResultFor(card);
   const reviewingPR = prFlow && testing !== undefined && testing.role !== card.role;
-  if (options.pr !== undefined && !options.accept) throw new TaskError("--pr requires --accept");
+  if (options.pr !== undefined && !hasAccept) throw new TaskError("--pr requires --accept");
   if (shared && options.pr !== undefined) throw new TaskError("Publish or merge the feature branch after feature validation");
   if (review && review.reviewer !== card.role) {
     throw new TaskError(`Task review assignment is inconsistent: owner ${card.role}, assigned reviewer ${review.reviewer}; ask lead to reconcile it`);
@@ -166,9 +170,10 @@ function handoffLocked(
     return { id, from, to: review.developer, status: "doing", previousStatus, prompted: false,
       ...summaryReceipt, delivery: queued.id, queueState: "queued", note: `${id} returned to ${review.developer} for fixes.${deliveryNote}` };
   }
-  if (options.accept) {
+  if (hasAccept) {
     if (!review || card.role !== review.reviewer) throw new TaskError("Only the assigned reviewer can accept this commit");
-    const commit = commitId(project, card, options.accept);
+    const acceptRef = options.accept === true || options.accept === "" || options.accept === "HEAD" ? review.commit : options.accept as string;
+    const commit = commitId(project, card, acceptRef);
     if (commit !== review.commit) throw new TaskError("Acceptance must name the exact commit assigned for review");
     if (!summary) throw new TaskError("Acceptance requires a validation summary");
     {
@@ -197,18 +202,20 @@ function handoffLocked(
       card.meta.pr_decision = { commit, role: card.role, state: "approved", mode };
     } else accepted = { commit, role: card.role };
   } else if (review && card.role === review.reviewer && !accepted) {
-    throw new TaskError("Review the assigned commit, then hand off with --accept SHA or --reject");
+    throw new TaskError("Review the assigned commit, then hand off with --accept [SHA] or --reject");
   }
-  let reviewPatch: Record<string, unknown> = options.accept ? { review, acceptance: accepted,
+  let reviewPatch: Record<string, unknown> = hasAccept ? { review, acceptance: accepted,
     ...(card.handoff.length > 0 && !reviewingPR ? { test_result: { commit: accepted!.commit, role: card.role, summary } } : {}),
     ...(reviewingPR ? { pr_decision: prDecisionFor(card) } : {}) } : {};
-  if (options.commit) {
+  if (hasCommit) {
     const next = card.handoff[0];
     if (!next) throw new TaskError("A commit handoff requires a different next reviewer. This role is last in the task chain. Use --summary for ordinary delivery, or ask lead to assign a reviewer if commit review is required.");
     if (next === card.role) throw new TaskError("A commit handoff requires a different next reviewer");
-    const commit = commitId(project, card, options.commit);
     const repo = taskRepo(project, card);
-    if (git(repo, "rev-parse", `refs/heads/${worktreeBranch(card)}`) !== commit) throw new TaskError("Submit the current task branch tip for review");
+    const branchTip = git(repo, "rev-parse", `refs/heads/${worktreeBranch(card)}`);
+    const commitRef = options.commit === true || options.commit === "" || options.commit === "HEAD" ? branchTip : options.commit as string;
+    const commit = commitId(project, card, commitRef);
+    if (branchTip !== commit) throw new TaskError("Submit the current task branch tip for review");
     reviewPatch = { execution: "task", review: { commit, developer: card.role, reviewer: next, reviewers: [next] }, acceptance: null, integration: null, test_result: null, pr_decision: null };
   }
 

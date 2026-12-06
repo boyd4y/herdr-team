@@ -105,12 +105,9 @@ export function findInconsistencies(
     }
     const delivery = deliveryState(task);
     if (delivery === "queued") continue;
-    if (delivery === "uncertain" || delivery === "invalid") {
-      out.push({ kind: "delivery-uncertain", id: task.id, message: `${task.id}: delivery needs reconciliation; automatic resend paused` });
-      continue;
-    }
-    if (delivery === "submitted") {
-      out.push({ kind: "awaiting-claim", id: task.id, message: `${task.id}: submitted, waiting for the agent to claim it` });
+    if (delivery === "failed" || delivery === "invalid") {
+      const reason = deliveryFor(task)?.reason;
+      out.push({ kind: "delivery-failed", id: task.id, message: `${task.id}: delivery failed${reason ? ` (${reason})` : ""}; retry when ready` });
       continue;
     }
     const role = project.roles.find((r) => r.name === task.role);

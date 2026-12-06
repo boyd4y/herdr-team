@@ -162,8 +162,9 @@ const DELIVERY_LABELS: Readonly<Record<string, string>> = {
   sending: "Sending assignment",
   submitted: "Assignment sent",
   claimed: "Assignment claimed",
+  running: "Assignment running",
   uncertain: "Delivery needs review",
-  failed: "Workspace request failed",
+  failed: "Delivery failed",
 };
 
 export function formatDaemonLog(record: unknown): string {
@@ -214,13 +215,17 @@ export function deliveryLogReason(reason?: string): string | undefined {
   if (/^Agent is (?:working|waiting for input|error|unknown)$/.test(reason) ||
       /^Waiting for \d{4}(?:, \d{4})*$/.test(reason) ||
       /^Session is processing #\d{4}$/.test(reason) ||
+      /^Feature [^\s]+ is processing #\d{4}$/.test(reason) ||
       /^Waiting to reconcile delivery #\d{4}$/.test(reason) ||
       /^Herdr submission failed \([a-z_]+\); inspect the receiving agent before retrying$/.test(reason) ||
       ["Waiting for agent; run herdr-team up", "Assignment changed; cancel or requeue this delivery",
+        "Waiting for the previous feature session to settle",
         CORE_RECEIVER_CHANGED, CORE_START_UNCONFIRMED,
         "Delivery needs reconciliation; no automatic resend",
-        "Claimed agent disappeared or changed session; verify before retrying"].includes(reason)) return reason;
-  if (reason.startsWith("Agent startup failed:")) return "Agent startup failed; see inbox for details";
+        "Delivery failed; inspect before retrying",
+        "Claimed agent disappeared or changed session; verify before retrying",
+        "Assigned agent exited or changed session; inspect before retrying"].includes(reason)) return reason;
+  if (reason.startsWith("Agent startup failed:")) return "Agent startup failed; see task details";
   if (reason.startsWith("Feature workspace request failed:")) return "Feature workspace request failed; see task details";
-  return "See inbox for details";
+  return "See task details";
 }

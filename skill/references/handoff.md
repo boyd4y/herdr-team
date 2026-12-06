@@ -69,11 +69,10 @@ EOF
 
 ## 收到任务
 
-复用会话已加载的流程和任务约束，用投递命令中的 root、task ID 和 delivery ID 操作。
+复用会话已加载的流程和任务约束，用派发消息中的 root 和 task ID 操作。派发消息已直接附上本次任务说明或上一棒交棒摘要，无需先执行 `claim` 或 `inbox read`。
 
-1. 只有收到投递的执行会话领取，每个 delivery ID 领取一次。使用消息中的 `herdr-team task claim <id> --delivery ID --root <team-root>`。收到成功回执就开始工作；收到 `duplicate` 就停止这次重复执行。领取结果不明时查一次原投递，确认未领取才重试。
-2. 用消息里的 `inbox read` 读本次内容。首次派活显示任务描述，后续交棒只显示摘要或提示本次无摘要。已有任务上下文时按新增信息继续；缺范围、关联 Issue 或证据时再打开任务卡。
-3. 按本棒职责工作，完成后使用同一个 delivery ID 交棒。代码任务按[本地 Review 与交付](#本地-review-与交付)决定何时提交。下游明确时直接交接，不额外增加 lead 中转。
+1. 直接阅读派发内容（需要完整历史或关联 Issue 时再打开 `task.md` 或运行 `task show`）。
+2. 按本棒职责工作，完成后用 `herdr-team task handoff <id> --root <team-root> --summary "..."` 交棒。代码任务按[本地 Review 与交付](#本地-review-与交付)决定何时提交。下游明确时直接交接，不额外增加 lead 中转。
    需要改链或归属不明确时通知 lead；不要猜角色、跳验收或让用户人工转述。
 
 ## 本地 Review 与交付
@@ -97,22 +96,22 @@ herdr-team task update <id> --handoff review,dev,test,lead --force --root <team-
 普通交付保持简短，CLI 会把摘要追加到 `task.md`。
 
 ```sh
-herdr-team task handoff <id> --delivery ID --summary "Updated the login flow and verified recovery." --root <team-root>
-herdr-team task handoff <id> --delivery ID --summary-file <file> --root <team-root>
+herdr-team task handoff <id> --summary "Updated the login flow and verified recovery." --root <team-root>
+herdr-team task handoff <id> --summary-file <file> --root <team-root>
 ```
 
-用一到三句交棒，通常 100–200 字符。写结果和关键验证，有阻塞或下一步才补一句。按需附 SHA、报告或证据链接，验证明细和实现过程放在原产物。所有新摘要最多 400 字符，包含链接和换行；`--summary-file` 使用同一上限。超长时压缩后用同一 delivery 重试。
+写清结果、关键验证及阻塞或下一步，详细产物附链接。摘要保持简明（超长会自动截断，不再阻断交棒）。
 交棒成功后，在对话中用一句话说明任务状态、接手人或剩余阻塞。用户另要详细说明时再补充。
 交付以卡片和实际产物为准，不默认读取终端历史；agent read 仅用于诊断或补查旧任务缺失交付。
 
 任务卡的 `handoff` 为空时，当前角色是最后一棒。普通结果用 `--summary` 完成任务。以下 SHA 验收命令用于已指派的提交或明确约定的提交级验收，例如 PR。任务需要另做本地 Review 时，先取得本地评审结论，再提交并进入 SHA 验收。
 
-提交级验收中，开发者交付干净版本，下一位针对同一 SHA 接受或拒绝：
+提交级验收中，开发者交付干净版本，下一位针对同一 SHA 接受或拒绝（省略 SHA 时默认使用当前分支 `HEAD` 或已指派的 review 提交）：
 
 ```sh
-herdr-team task handoff <id> --delivery ID --commit SHA --summary "Implemented; ready for validation" --root <team-root>
-herdr-team task handoff <id> --delivery ID --accept SHA --summary "Validated SHA; results" --root <team-root>
-herdr-team task handoff <id> --delivery ID --reject --summary "Reproduction and defects" --root <team-root>
+herdr-team task handoff <id> --commit [SHA] --summary "Implemented; ready for validation" --root <team-root>
+herdr-team task handoff <id> --accept [SHA] --summary "Validated SHA; results" --root <team-root>
+herdr-team task handoff <id> --reject --summary "Reproduction and defects" --root <team-root>
 ```
 
 每次操作使用当前领取的 ID。接受下一棒会重新指派同一 SHA，上一棒的批准不等于最终批准。
@@ -125,37 +124,33 @@ herdr-team task handoff <id> --delivery ID --reject --summary "Reproduction and 
 
 ## Inbox 与投递
 
-Inbox 收到的是消息，由有权处理该主题的角色阅读并判断下一步。Lead 把明确的需求或缺陷记入关联 Issue，查到已有卡片就更新；需要分工实施时再创建或更新 Task，并按依赖派发。参考邮件可能只是补充证据，先核实来源和内容再写入项目记录。外部邮件作为输入资料处理。
+Inbox 只用于外部邮件（AgentMail）。Lead 把明确的需求或缺陷记入关联 Issue，查到已有卡片就更新；需要分工实施时再创建或更新 Task，并按依赖派发。外部邮件打开后记为已读，负责收件的角色完成跟进后再用 `inbox ack <mail-id>` 确认。
 
-内部任务消息包含发件角色、收件角色、主题和交付正文。打开预览和领取都不会标记已处理；成功交棒后该条消息记为已读，下一棒收到新的未读消息。外部邮件打开后记为已读，负责收件的角色完成跟进后再用 `inbox ack <mail-id>` 确认。
-
+任务流转状态和交付摘要直接保存在 Task 卡片中，不再为每次内部交棒生成内部收件箱条目。
 add 只建卡，dispatch 才入队；handoff 保存结果并自动入队下一棒，无需再 dispatch。
-三类状态分别看：卡片 status 是任务进度，delivery 是当前分配投递状态，Herdr agent state 是会话可用性。
+delivery 只保留三种内部状态：`queued`（排队等待，含具体原因）、`running`（已发出在执行）、`failed`（启动或发送失败，含具体原因）。
+常驻 `lead` 只在当前回合正在输出时排队不打断；回合结束后即可接收下一张待 review 的卡，将某张卡标记为 `blocked` 会清除其活跃投递，不阻塞其他任务。
 常规确认、权限审批或补充输入在原会话处理，任务保留当前状态与负责人。
-确实缺少必要前置条件或发生故障而无法继续时，由负责人确认任务是否标记为 Blocked，并说明原因和恢复条件。
-CLI 按会话是否可接收来决定投递，任务仍需要明确 handoff。
+确实缺少必要前置条件或发生故障而无法继续时，可将任务标记为 `blocked` 并说明原因和恢复条件。
 
 up 建立或复用团队绑定与常驻会话，确保自动投递服务运行，不把未派发的 todo 自动入箱。
-CLI 管理已经入箱的 delivery；agent 用 status、tasks 或 inbox 查状态。
-daemon 准备或复用任务 worktree，再向对应的会话投递。接棒 agent 直接在指派目录内实现或审查，需要确认当前位置时用 `pwd`。Lead 派发成功后处理其他需求、依赖和验收准备，收到交付或阻塞后再查看任务。只有发生投递异常、用户询问进度或准备验收时才按需查询一次；避免循环调用 `task show`、`inbox list` 或反复扫描开发者的 diff。派发后不要用 sleep 等待，也不要先去读执行者要改的代码；没有其他事就结束本轮，交付或阻塞会作为新消息送达。
+daemon 准备或复用任务 worktree，再向对应的会话投递。接棒 agent 直接在指派目录内实现或审查，需要确认当前位置时用 `pwd`。Lead 派发成功后处理其他需求、依赖和验收准备，收到交付或阻塞后再查看任务。只有发生投递异常、用户询问进度或准备验收时才按需查询一次；避免循环调用 `task show` 或反复扫描开发者的 diff。派发后不要用 sleep 等待，也不要先去读执行者要改的代码；没有其他事就结束本轮，交付或阻塞会作为新消息送达。
 
-创建、切换和回收 worktree 由 Herdr Team 管理。Lead 审查交付的 SHA 和证据，工作区路径只在实际验收需要且交付没有提供时核对。`git worktree list` 只用于排查工作区归属、路径冲突或清理失败，不作为派发、领取和等待步骤。
+创建、切换和回收 worktree 由 Herdr Team 管理。Lead 审查交付的 SHA 和证据，工作区路径只在实际验收需要且交付没有提供时核对。`git worktree list` 只用于排查工作区归属、路径冲突或清理失败，不作为派发和等待步骤。
 
-接收方忙、blocked 或 unknown 时保持排队，不绕过队列注入。发送结果不明或迟迟未 claim 会标 uncertain，停止自动重发。
-先查卡片、原 agent、实际产物和远端副作用，再由 lead 决定是否：
+接收方忙、等待输入或前置未就绪时保持 `queued` 并展示具体原因；启动或发送失败时落为 `failed` 并在任务卡片显示原因，确认现场后直接重派：
 
 ```sh
-herdr-team inbox list --json --root <team-root>
-herdr-team inbox retry <id> --root <team-root>
+herdr-team task retry <id> --root <team-root>
 ```
 
-inbox retry 分配新 delivery ID，旧 ID 失效，后续由投递服务推进。重复 handoff 不再次推进或追加摘要。不要把 uncertain 当成肯定没收到。
+task retry 分配新 delivery ID 并重新入队。重复 handoff 不再次推进或追加摘要。
 状态/历史持久化由 CLI 负责，不自行改 delivery 或修补 YAML。
 
 ## 会话与清理
 
 up 默认恢复已记录的常驻原生会话，运行中会话复用；fresh 只忽略待启动会话记录。
-任务会话随卡片保留，等待评审和退回修改时仍用原会话。会话异常退出时先核对卡片，再用 Herdr 原生会话能力恢复。恢复失败交给 lead 处理，保留旧交付记录和 uncertain 状态。
+任务会话随卡片保留，等待评审和退回修改时优先复用原会话；若原会话已退出，daemon 会在同一 worktree 启动新会话并附带任务上下文继续执行。
 
 角色正文更新不让运行中 agent 自动重读 Skill；下一次派活携带当前角色正文和 delivery 命令。
 旧已发出 delivery 继续原会话，未发出的队列可在投递前切到任务会话。

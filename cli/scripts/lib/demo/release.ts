@@ -188,12 +188,25 @@ export async function runRelease(root: string, options: ReleaseOptions) {
   await demoDelay(root, 3000, fast);
   const schedule = tasks.map((task, index) => ({ id: task.id, after: fast ? 0 : index * 8000 }));
 
+  const core = realDesktop();
+  const demoTerminals = () => core.rpc<{ terminals: DesktopTerminal[] }>("terminal.list", { all: true,
+    labels: { "team.project": mockRun.root, "team.mock": "1", "team.iteration": version } }).terminals;
+  const observedHarnesses = new Set<string>();
+  const observedTerminals = new Map<string, string>();
+  const observeTerminals = () => {
+    for (const agent of demoTerminals()) {
+      if (agent.status?.app) observedHarnesses.add(agent.status.app);
+      observedTerminals.set(agent.address, agent.cwd);
+    }
+  };
+
   const dispatched = new Set<string>();
   const deadline = Math.max(fast ? 55_000 : 100_000, tasks.length * (fast ? 5_000 : 120_000));
   let elapsed = 0;
   let lastTick = Date.now();
   let observed: { terminal: string; delivery: string; state: "done" | "blocked" } | undefined;
   for (;;) {
+    observeTerminals();
     const snapshot = cards();
     if (snapshot.every(card => card.status === "done")) break;
     const now = Date.now();
@@ -220,18 +233,18 @@ export async function runRelease(root: string, options: ReleaseOptions) {
       const integration = integrationFor(card);
       const hold = scenario?.hold;
       const delivery = hold && !observed && card.status === "review" && card.role === handoff.at(-1) ? deliveryFor(card) : undefined;
-      if (hold && delivery?.state === "claimed" && delivery.terminal) {
+      if (hold && delivery?.state === "running" && delivery.terminal) {
         command(["hc", "wait", "--timeout", "8", "--json", delivery.terminal], root);
         const terminal = realDesktop().rpc<DesktopTerminal>("terminal.get", { terminal: delivery.terminal });
         const current = cards().find(task => task.id === card.id);
-        const inbox = team<{ id: string; role: string; state: string; delivery?: string }[]>(root, "inbox", "list");
+        const currentDelivery = current ? deliveryFor(current) : undefined;
         if (terminal.status?.state !== hold || terminal.labels["team.delivery"] !== delivery.id ||
             current?.status !== "review" || current.role !== card.role || integrationFor(current) ||
-            !inbox.some(row => row.id === card.id && row.role === card.role && row.delivery === delivery.id && row.state === "claimed")) {
-          throw new Error(`Expected agent ${hold} with the task still in review and the Inbox delivery still claimed`);
+            currentDelivery?.id !== delivery.id || currentDelivery.state !== "running") {
+          throw new Error(`Expected agent ${hold} with the task still in review and the delivery still running`);
         }
         observed = { terminal: terminal.address, delivery: delivery.id, state: hold };
-        writeFileSync(handoffGate(area, delivery.id), `Observed ${hold} with the delivery still claimed.\n`, { flag: "wx" });
+        writeFileSync(handoffGate(area, delivery.id), `Observed ${hold} with the delivery still running.\n`, { flag: "wx" });
       }
       if (integration?.state === "blocked") throw new Error(`Merge blocked for #${card.id}: ${integration.reason ?? ""}`);
       if (integration?.state === "queued") {
@@ -267,18 +280,16 @@ export async function runRelease(root: string, options: ReleaseOptions) {
     if (!checkArtifact(mockRun, task, root)) throw new Error(`Product acceptance failed for #${task.id}`);
   }
   for (const issue of issueByTitle.values()) team(root, "backlog", "accept", issue);
-  const core = realDesktop();
-  const terminals = () => core.rpc<{ terminals: DesktopTerminal[] }>("terminal.list", { all: true,
-    labels: { "team.project": mockRun.root, "team.mock": "1", "team.iteration": version } }).terminals;
-  const agents = terminals();
-  const harnesses = new Set(agents.map(agent => agent.status?.app));
-  if (roles.some(role => !harnesses.has(role.harness))) throw new Error("Core did not identify all three mock harnesses");
+  observeTerminals();
+  if (roles.some(role => !observedHarnesses.has(role.harness))) throw new Error("Core did not identify all three mock harnesses");
   await demoDelay(root, 8000, fast);
   team(root, "feature", "finish", feature, "--iteration", version);
   if (fast) await Bun.sleep(450);
   else await demoDelay(root, 8000);
+  const checkouts = [...new Set(observedTerminals.values())];
   if (options.testDirtyCheckout) {
-    const checkout = agents[0]!.cwd;
+    const checkout = checkouts[0];
+    if (!checkout) throw new Error("No demo checkout was observed");
     const file = join(checkout, "mock-local-file.txt");
     writeFileSync(file, "Local data must survive the cleanup attempt.\n", { flag: "wx" });
     try {
@@ -299,12 +310,12 @@ export async function runRelease(root: string, options: ReleaseOptions) {
   if (cleaned.length !== tasks.length || cleaned.some(row => !ids.has(row.id) || !["removed", "absent"].includes(row.action))) {
     throw new Error("Cleanup did not confirm every demo task");
   }
-  if (terminals().length || agents.some(agent => existsSync(agent.cwd))) throw new Error("Demo terminals or worktrees remain");
+  if (demoTerminals().length || checkouts.some(cwd => existsSync(cwd))) throw new Error("Demo terminals or worktrees remain");
 
   const receipts = cards().map(card => ({ id: card.id, status: card.status, iteration: card.meta.iteration,
     deliveries: Array.isArray(card.meta.completed_deliveries) ? card.meta.completed_deliveries.length : 0 }));
   const result = { iteration: version, feature, issues: [...issueByTitle.values()], tasks: receipts,
-    harnesses: [...harnesses].filter(Boolean).sort(), terminalsReclaimed: agents.length, cleanup: cleaned };
+    harnesses: [...observedHarnesses].filter(Boolean).sort(), terminalsReclaimed: observedTerminals.size, cleanup: cleaned };
   writeFileSync(join(area, "result.json"), JSON.stringify(result, null, 2) + "\n", { mode: 0o600 });
   return result;
 }

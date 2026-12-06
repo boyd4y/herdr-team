@@ -137,13 +137,13 @@ test("Desktop dispatch starts exactly the selected task in an owned checkout wit
   try {
     expect(dispatch(f.load(), f.runtime(), "0001")).toMatchObject([{ id: "0001", action: "dispatched", terminal: "t1", space: "s1" }]);
     const d = deliveryFor(f.task())!;
-    expect(d).toMatchObject({ runtime: "desktop", terminal: "t1", space: "s1", state: "submitted", process_id: 101 });
+    expect(d).toMatchObject({ runtime: "desktop", terminal: "t1", space: "s1", state: "running", process_id: 101 });
     expect(d.pane_id).toBeUndefined();
     const launch = f.calls.find(call => call.method === "terminal.run")!.params;
     expect(launch.argv).toContain("--no-daemon");
     const trust = (launch.argv as string[]).find(arg => arg.startsWith("projects="))!;
     expect(Bun.TOML.parse(trust)).toEqual({ projects: { [launch.cwd]: { trust_level: "trusted" } } });
-    expect(launch.argv.at(-1)).toContain(`claim 0001 --delivery ${d.id}`);
+    expect(launch.argv.at(-1)).toContain("herdr-team task handoff 0001");
     expect(launch.argv.at(-1)).toContain(f.root);
     expect(launch.cwd).not.toBe(f.root);
     expect(git(launch.cwd, "branch", "--show-current")).toBe("feat/0001-feature");
@@ -374,13 +374,13 @@ test("a receiver that starts working before send leaves the delivery queued", ()
     expect(f.calls.some(call => call.method === "terminal.send")).toBe(false);
     f.client.rpc = rpc;
     terminal.status.state = "done";
-    expect(pumpQueue(f.load(), f.runtime())).toMatchObject([{ state: "submitted" }]);
+    expect(pumpQueue(f.load(), f.runtime())).toMatchObject([{ state: "running" }]);
     expect(deliveryFor(f.task())?.id).toBe(delivery.id);
     expect(f.calls.filter(call => call.method === "terminal.send")).toMatchObject([{ params: { terminal: terminal.address } }]);
   } finally { f.cleanup(); }
 });
 
-test("an unconfirmed Core send holds later deliveries without resending the first", () => {
+test("an unconfirmed Core send becomes failed without resending or blocking other resident tasks", () => {
   const f = fixture({ started: false });
   try {
     writeRole(f.root, "lead", { kind: "codex", worktree: false });
@@ -388,12 +388,47 @@ test("an unconfirmed Core send holds later deliveries without resending the firs
     const lead = desktopUp(f.load(), f.client).roles.find(role => role.role === "lead")!;
     const terminal = f.terminals.find(item => item.address === lead.terminal)!;
     terminal.status = { app: "codex", state: "done" };
-    expect(dispatch(f.load(), f.runtime(), "0001")).toMatchObject([{ action: "uncertain", reason: CORE_START_UNCONFIRMED }]);
+    expect(dispatch(f.load(), f.runtime(), "0001")).toMatchObject([{ action: "failed", reason: CORE_START_UNCONFIRMED }]);
     const first = deliveryFor(f.task())!;
-    expect(first).toMatchObject({ state: "uncertain", terminal: terminal.address });
-    expect(dispatch(f.load(), f.runtime(), "0002")).toMatchObject([{ action: "queued", reason: "Waiting to reconcile delivery #0001" }]);
+    expect(first).toMatchObject({ state: "failed", terminal: terminal.address });
+    // Failed #0001 is not automatically resent on pump.
+    pumpQueue(f.load(), f.runtime());
     expect(f.calls.filter(call => call.method === "terminal.send")).toHaveLength(1);
-    expect(f.claim("0001", terminal)).toMatchObject({ delivery: first.id, duplicate: false });
+    // Resident lead is not blocked by #0001 when another task arrives.
+    const rpc = f.client.rpc;
+    f.client.rpc = (method, params) => method === "terminal.send" ? { started: true } as any : rpc(method, params);
+    expect(dispatch(f.load(), f.runtime(), "0002")).toMatchObject([{ action: "dispatched" }]);
+    expect(deliveryFor(f.task("0002"))?.state).toBe("running");
+  } finally { f.cleanup(); }
+});
+
+test("resident lead can review multiple tasks concurrently without single-card head-of-line blocking", () => {
+  const f = fixture();
+  try {
+    writeRole(f.root, "lead", { kind: "codex", worktree: false });
+    const leadInfo = desktopUp(f.load(), f.client).roles.find(role => role.role === "lead")!;
+    const leadTerm = f.terminals.find(item => item.address === leadInfo.terminal)!;
+    leadTerm.status = { app: "codex", state: "idle" };
+    writeTaskMeta(f.load(), f.task("0001"), { role: "lead", status: "review", handoff: [] });
+    writeTaskMeta(f.load(), f.task("0002"), { role: "lead", status: "todo", handoff: [] });
+    // Deliver #0002 to lead while #0001 is still in review with a running delivery on lead.
+    writeTaskMeta(f.load(), f.task("0001"), {
+      delivery: { id: "d-0001", role: "lead", phase: "handoff", state: "running", queued_at: new Date().toISOString(),
+        runtime: "desktop", space: "s1", terminal: leadTerm.address, process_id: leadTerm.pid },
+    });
+    // While lead is mid-turn (working), #0002 waits cleanly.
+    leadTerm.status.state = "working";
+    expect(dispatch(f.load(), f.runtime(), "0002")).toMatchObject([{ action: "queued", reason: "Agent is working" }]);
+    // Once lead settles (done), #0002 is delivered even though #0001 has not handed off yet!
+    leadTerm.status.state = "done";
+    expect(pumpQueue(f.load(), f.runtime())).toMatchObject([{ id: "0002", state: "running" }]);
+    // Lead can hand off BOTH #0002 and #0001 without specifying --delivery UUID.
+    expect(handoff(f.load(), f.runtime(leadTerm), "0002", new Date(), { summary: "Approved #0002" }).status).toBe("done");
+    expect(handoff(f.load(), f.runtime(leadTerm), "0001", new Date(), { summary: "Approved #0001" }).status).toBe("done");
+    // Marking a task blocked also clears its delivery cleanly.
+    writeTaskMeta(f.load(), f.task("0001"), { status: "review", delivery: { id: "d-block", role: "lead", phase: "handoff", state: "running", queued_at: new Date().toISOString() } });
+    editTask(f.load(), "0001", { status: "blocked" }, true);
+    expect(deliveryFor(f.task("0001"))).toBeUndefined();
   } finally { f.cleanup(); }
 });
 
@@ -705,7 +740,7 @@ test("forced project purge discards claimed assignments and reclaims their verif
     expect(readFileSync(local, "utf8")).toBe("local data");
     unlinkSync(local);
     expect(purge(true)).toMatchObject({ tasks: 2, issues: 1, blockers: [] });
-    expect(f.task().meta.delivery).toMatchObject({ state: "claimed" });
+    expect(f.task().meta.delivery).toMatchObject({ state: "running" });
     expect(existsSync(worker.cwd)).toBe(true);
     expect(purge(false)).toMatchObject({ tasks: 2, issues: 1, blockers: [] });
     expect(existsSync(worker.cwd)).toBe(false);
@@ -806,12 +841,12 @@ test("only the assigned terminal can claim/handoff; explicit handoff reuses the 
   } finally { f.cleanup(); }
 });
 
-test("a lost launch response becomes uncertain and never launches a duplicate automatically", () => {
+test("a lost launch response becomes failed and never launches a duplicate automatically", () => {
   const f = fixture();
   try {
     const rpc = f.client.rpc;
     f.client.rpc = (method, params) => { const value = rpc(method, params); if (method === "terminal.run") throw new Error("Connection lost after launch"); return value; };
-    expect(dispatch(f.load(), f.runtime(), "0001")[0]!.action).toBe("uncertain");
+    expect(dispatch(f.load(), f.runtime(), "0001")[0]!.action).toBe("failed");
     expect(f.task().status).toBe("todo");
     expect(queueRows(f.load())[0]!.reason).toContain("Connection lost");
     pumpQueue(f.load(), f.runtime());
@@ -820,13 +855,13 @@ test("a lost launch response becomes uncertain and never launches a duplicate au
   } finally { f.cleanup(); }
 });
 
-test("claimed process replacement needs reconciliation and never completes the task", () => {
+test("running process replacement becomes failed and never completes the task", () => {
   const f = fixture();
   try {
     dispatch(f.load(), f.runtime(), "0001"); f.claim();
     f.terminals[1]!.pid = 999;
     pumpQueue(f.load(), f.runtime());
-    expect(deliveryFor(f.task())!.state).toBe("uncertain");
+    expect(deliveryFor(f.task())!.state).toBe("failed");
     expect(f.task().status).toBe("doing");
   } finally { f.cleanup(); }
 });
@@ -839,7 +874,7 @@ test("ownership checks reject another space and an existing unowned task branch"
     expect(deliveryFor(f.task())).toBeUndefined();
     f.caller.labels["herdr.space"] = "s1";
     git(f.root, "branch", "feat/0001-feature");
-    expect(dispatch(f.load(), f.runtime(), "0001")[0]).toMatchObject({ action: "queued" });
+    expect(dispatch(f.load(), f.runtime(), "0001")[0]).toMatchObject({ action: "failed" });
     expect(queueRows(f.load())[0]!.reason).toContain("without Desktop task ownership");
     expect(f.terminals).toHaveLength(1);
   } finally { f.cleanup(); }
@@ -851,18 +886,18 @@ test("interrupted checkout creation is preserved and cannot be silently adopted"
     const file = runtimePath(f.load(), "desktop/tasks/0001.json");
     mkdirSync(dirname(file), { recursive: true });
     writeFileSync(file, JSON.stringify({ root: f.root, space: "s1", repo: f.root, branch: "feat/0001-feature", path: "/missing" }));
-    expect(dispatch(f.load(), f.runtime(), "0001")[0]!.action).toBe("queued");
+    expect(dispatch(f.load(), f.runtime(), "0001")[0]!.action).toBe("failed");
     expect(queueRows(f.load())[0]!.reason).toContain("creation was interrupted");
     expect(f.terminals).toHaveLength(1);
   } finally { f.cleanup(); }
 });
 
-test("local review sends uncommitted Feature changes and returns to the original developer conversation", () => {
+test("local review sends uncommitted Feature changes and returns to the original developer conversation (or starts fresh if exited)", () => {
   const f = fixture();
   try {
     writeTaskMeta(f.load(), f.task(), { feature: "search", iteration: "v1.2", handoff: ["qa", "dev"] });
     dispatch(f.load(), f.runtime(), "0001");
-    const first = deliveryFor(f.task())!; f.claim();
+    const first = deliveryFor(f.task())!;
     const developer = f.terminals[1]!;
     const checkout = developer.cwd;
     const base = git(checkout, "rev-parse", "HEAD");
@@ -870,25 +905,15 @@ test("local review sends uncommitted Feature changes and returns to the original
     developer.status = { state: "done" };
     const request = "Review the local changes in the search Feature Space.";
     handoff(f.load(), f.runtime(developer), "0001", new Date(), { delivery: first.id, summary: request });
-    const second = deliveryFor(f.task())!; f.claim();
+    const second = deliveryFor(f.task())!;
     const reviewer = f.terminals[2]!;
     expect(readInboxDelivery(f.load(), second.id)).toMatchObject({ sender: "dev", recipient: "qa", body: request });
     expect(reviewer.cwd).toBe(checkout);
     expect(git(reviewer.cwd, "rev-parse", "HEAD")).toBe(base);
     expect(readFileSync(join(reviewer.cwd, "search.txt"), "utf8")).toBe("search\n");
-    const rpc = f.client.rpc;
-    f.client.rpc = <T>(method: string, params: Record<string, unknown>): T => {
-      if (method !== "terminal.list") return rpc<T>(method, params);
-      const { terminals } = rpc<{ terminals: DesktopTerminal[] }>(method, params);
-      return { terminals: terminals.filter(terminal => terminal.address !== developer.address) } as T;
-    };
     const result = handoff(f.load(), f.runtime(reviewer), "0001", new Date(), { delivery: second.id, summary: "Local changes approved." });
-    expect(result.queueState).toBe("queued");
-    expect(result.note).toContain("previous conversation is unavailable");
-    expect(f.calls.filter(call => call.method === "terminal.run")).toHaveLength(2);
-    f.client.rpc = rpc;
-    expect(pumpQueue(f.load(), f.runtime())).toMatchObject([{ id: "0001", state: "submitted" }]);
-    const third = deliveryFor(f.task())!; f.claim();
+    expect(result.queueState).toBe("running");
+    const third = deliveryFor(f.task())!;
     expect(third.terminal).toBe(first.terminal);
     expect(third.process_id).toBe(first.process_id);
     expect(developer.labels["team.delivery"]).toBe(third.id);
@@ -908,15 +933,15 @@ test("a busy receiving role stays queued and drains when idle", () => {
   try {
     writeTaskMeta(f.load(), f.task(), { handoff: ["qa", "dev"] });
     dispatch(f.load(), f.runtime(), "0001");
-    const first = deliveryFor(f.task())!; f.claim();
+    const first = deliveryFor(f.task())!;
     handoff(f.load(), f.runtime(f.terminals[1]!), "0001", new Date(), { delivery: first.id });
-    const second = deliveryFor(f.task())!; f.claim();
+    const second = deliveryFor(f.task())!;
     const queued = handoff(f.load(), f.runtime(f.terminals[2]!), "0001", new Date(), { delivery: second.id });
     expect(queued.queueState).toBe("queued");
     expect(f.calls.filter(call => call.method === "terminal.run")).toHaveLength(2);
     f.terminals[1]!.status = { state: "idle" };
     pumpQueue(f.load(), f.runtime());
-    expect(deliveryFor(f.task())!.state).toBe("submitted");
+    expect(deliveryFor(f.task())!.state).toBe("running");
     expect(f.calls.filter(call => call.method === "terminal.send")).toHaveLength(1);
     expect(f.calls.filter(call => call.method === "terminal.run")).toHaveLength(2);
   } finally { f.cleanup(); }

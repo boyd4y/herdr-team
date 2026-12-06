@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
-import { basename, dirname } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { setTimeout as pause } from "node:timers/promises";
-import { completedDeliveries } from "../dispatch/delivery.ts";
+import { completedDeliveries, deliveryFor } from "../dispatch/delivery.ts";
 import { isMockHarness, mockConsole, report } from "../mock-console.ts";
 import type { TaskCard } from "../shared/types.ts";
 import { runMockSession } from "../ui/mock-session.ts";
@@ -11,13 +11,58 @@ import { checkArtifact, command, handoffGate, team, type MockRun } from "./share
 
 const harness = process.env.HERDR_SMOKE_HARNESS;
 
+export function nextDemoDelivery(card: TaskCard, step: string, lastDelivery: string): string | undefined {
+  const next = deliveryFor(card);
+  if (card.role !== step || !next || next.role !== step ||
+      (next.state !== "queued" && next.state !== "running") ||
+      next.id === lastDelivery || completedDeliveries(card).includes(next.id)) {
+    return undefined;
+  }
+  return next.id;
+}
+
+type TeamRunner = <T = unknown>(root: string, ...args: string[]) => T;
+
+export function createDemoFollowUp(
+  run: MockRun,
+  task: MockRun["tasks"][number],
+  step: "dev" | "test" | "review",
+  harness: Parameters<typeof report>[1],
+  cwd: string,
+  manifest: string,
+  execTeam: TeamRunner = team,
+) {
+  let lastDelivery = "";
+  const gateFor = (delivery: string) => run.scenario?.hold && step === "review" ? {
+    state: run.scenario.hold, path: handoffGate(dirname(manifest), delivery),
+  } : undefined;
+  const runTurn = async (
+    view: Pick<ReturnType<typeof mockConsole>, "step" | "completed">,
+    delivery: string,
+    signal?: AbortSignal,
+  ) => {
+    lastDelivery = delivery;
+    await doAssignment(view, harness, step, task, run, cwd, delivery, gateFor(delivery), signal, execTeam);
+  };
+  const runFollowUp = async (
+    view: Pick<ReturnType<typeof mockConsole>, "step" | "completed">,
+    signal?: AbortSignal,
+  ): Promise<boolean> => {
+    const current = execTeam<TaskCard>(run.root, "task", "show", task.id);
+    const nextId = nextDemoDelivery(current, step, lastDelivery);
+    if (!nextId) return false;
+    await runTurn(view, nextId, signal);
+    return true;
+  };
+  return { runTurn, runFollowUp };
+}
+
 async function main(): Promise<void> {
   const manifest = process.env.HERDR_SMOKE_MANIFEST;
   const taskId = process.env.HERDR_TEAM_TASK_ID;
   const step = process.env.HERDR_SMOKE_STEP;
   const prompt = process.argv.at(-1) ?? "";
-  const delivery = /^Delivery ID: ([\da-f-]+)$/m.exec(prompt)?.[1];
-  if (!manifest || !taskId || !delivery || !isMockHarness(harness) ||
+  if (!manifest || !taskId || !isMockHarness(harness) ||
       (step !== "dev" && step !== "test" && step !== "review")) {
     throw new Error("A configured Herdr Team demo assignment is required");
   }
@@ -28,19 +73,27 @@ async function main(): Promise<void> {
   if (cwd === realpathSync(run.root) || !/^demo\/[a-z0-9-]+\.ts$/.test(task.artifact)) {
     throw new Error("Expected the dedicated task worktree and a demo artifact");
   }
+  const initialCard = team<TaskCard>(run.root, "task", "show", taskId);
+  const initialDelivery = deliveryFor(initialCard)?.id;
+  if (!initialDelivery) throw new Error("Expected an active demo delivery");
 
-  const gate = run.scenario?.hold && step === "review" ? {
-    state: run.scenario.hold, path: handoffGate(dirname(manifest), delivery),
-  } : undefined;
+  const { runTurn, runFollowUp } = createDemoFollowUp(run, task, step, harness, cwd, manifest);
   const session = `${step === "dev" ? "Development" : step === "test" ? "Verification" : "Review"}  ·  #${taskId}`;
   if (process.stdin.isTTY && process.stdout.isTTY) {
-    return runMockSession(harness, session,
-      (view, signal) => doAssignment(view, harness, step, task, run, cwd, delivery, gate, signal), run.fast);
+    return runMockSession(
+      harness,
+      session,
+      (view, signal) => runTurn(view, initialDelivery, signal),
+      run.fast,
+      (view, signal) => runFollowUp(view, signal),
+    );
   }
   const view = mockConsole(harness, run.fast);
   view.heading(session);
-  await doAssignment(view, harness, step, task, run, cwd, delivery, gate);
-  for await (const _chunk of Bun.stdin.stream()) { /* Retain the assignment output until cleanup. */ }
+  await runTurn(view, initialDelivery);
+  for await (const _chunk of Bun.stdin.stream()) {
+    await runFollowUp(view);
+  }
 }
 
 async function doAssignment(
@@ -48,6 +101,7 @@ async function doAssignment(
   step: "dev" | "test" | "review", task: MockRun["tasks"][number], run: MockRun, cwd: string, delivery: string,
   gate?: { state: "done" | "blocked"; path: string },
   signal?: AbortSignal,
+  execTeam: TeamRunner = team,
 ) {
   const taskId = task.id;
   const options = ["--delivery", delivery];
@@ -59,9 +113,7 @@ async function doAssignment(
   } };
   signal?.throwIfAborted();
   report("working", harness);
-  const receipt = team<{ duplicate: boolean }>(run.root, "task", "claim", taskId, ...options);
-  if (receipt.duplicate) throw new Error("The delivery was already claimed");
-  const card = team<TaskCard>(run.root, "task", "show", taskId);
+  const card = execTeam<TaskCard>(run.root, "task", "show", taskId);
   const branch = command(["git", "branch", "--show-current"], cwd).stdout;
   const base = command(["git", "rev-parse", "--short", "HEAD"], cwd).stdout;
   await view.step(0, card.title, [`Checkout ${basename(cwd)}`, `Branch ${branch} @ ${base}`], 540);
@@ -74,11 +126,12 @@ async function doAssignment(
       task.scope ?? "Write the fixture contract and keep the change isolated.",
       "Stage the single generated file for review.",
     ], 590);
-    mkdirSync(dirname(task.artifact), { recursive: true });
+    const artifactPath = join(cwd, task.artifact);
+    mkdirSync(dirname(artifactPath), { recursive: true });
     const source = scenario
       ? smokeSource(scenario, accepted)
       : `// ${task.artifact}\nexport const result = { lane: ${task.ordinal}, accepted: ${accepted} } as const;\n`;
-    writeFileSync(task.artifact, source);
+    writeFileSync(artifactPath, source);
     command(["git", "add", "--", task.artifact], cwd);
     command(["git", "diff", "--cached", "--check"], cwd);
     await view.step(2, "Validate the staged patch", [
@@ -130,7 +183,7 @@ async function doAssignment(
     report("working", harness);
   }
   signal?.throwIfAborted();
-  team(run.root, "task", "handoff", taskId, ...options, ...handoff);
+  execTeam(run.root, "task", "handoff", taskId, ...options, ...handoff);
   view.completed("Saved the result for the next step.");
   report("done", harness);
 }

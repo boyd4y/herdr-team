@@ -4,8 +4,8 @@ import { loadProject } from "../team/project.ts";
 import { assignmentPrompt } from "./assignment.ts";
 import { AGENT_AWAITING_INPUT, deliveryFor, deliveryReasonLabel, deliveryState, newDelivery, WorkspaceProvisionError, type Delivery } from "./delivery.ts";
 import { HerdrError, type Herdr } from "../runtime/herdr.ts";
-import { taskScoped } from "../tasks/verification.ts";
-import { appendRecord, stamp } from "../tasks/records.ts";
+import { reviewFor, taskScoped } from "../tasks/verification.ts";
+import { appendRecord, stamp, taskDescription, taskHandoffSummary } from "../tasks/records.ts";
 import { withTeamLock } from "../runtime/state.ts";
 import { DeliveryRejected, sameReceiver, taskRuntime, type DeliveryTarget, type TaskRuntime } from "./runtime.ts";
 import { findTask, TaskError, writeTaskMeta } from "../tasks/cards.ts";
@@ -18,19 +18,31 @@ export interface QueueOutcome { id: string; state: string; reason?: string }
 /** A cached preflight can skip an empty queue; every actual pass reloads under the lock. */
 export function needsQueuePass(project: Project): boolean {
   return project.tasks.some(task => typeof task.meta.pending_history === "string" && task.meta.pending_history.length > 0 ||
-    !isTaskInactive(task) && ["queued", "sending", "submitted", "claimed", "invalid"].includes(deliveryState(task) ?? ""));
+    !isTaskInactive(task) && ["queued", "running", "invalid"].includes(deliveryState(task) ?? ""));
 }
 
-export function nextQueueDeadline(project: Project): number | undefined {
-  let next = Infinity;
-  for (const task of project.tasks) {
-    if (isTaskInactive(task)) continue;
-    try {
-      const d = deliveryFor(task);
-      if (d?.state === "submitted") next = Math.min(next, Date.parse(d.sent_at ?? d.queued_at) + 60_001);
-    } catch { /* Validation reports malformed records; do not spin a deadline timer. */ }
+export function nextQueueDeadline(_project: Project): number | undefined {
+  return undefined;
+}
+
+const INLINE_DESCRIPTION_LIMIT = 1800;
+
+function deliveryBody(project: Project, task: TaskCard, delivery: Delivery): string | undefined {
+  const file = join(project.herdrDir, task.dir, TASK_BODY);
+  if (!existsSync(file)) return;
+  const contents = readFileSync(file, "utf8");
+  if (delivery.phase === "handoff") {
+    if (delivery.summary_ref && delivery.summary_length) {
+      const summary = taskHandoffSummary(contents, delivery.summary_ref, delivery.summary_length);
+      if (summary) return `Handoff summary (${delivery.sender ?? "previous owner"}):\n${summary}`;
+    }
+    return;
   }
-  return Number.isFinite(next) ? next : undefined;
+  const description = taskDescription(contents);
+  if (!description) return;
+  const chars = Array.from(description);
+  const excerpt = chars.length > INLINE_DESCRIPTION_LIMIT ? `${chars.slice(0, INLINE_DESCRIPTION_LIMIT).join("").trimEnd()}…` : description;
+  return `Task description:\n${excerpt}`;
 }
 
 /** The task metadata is the outbox. A pending history write can be replayed after a crash. */
@@ -94,20 +106,16 @@ export function pumpQueue(project: Project, backend: Herdr | TaskRuntime, now = 
     let reconciled = false;
     for (const task of fresh.tasks) {
       const d = deliveryFor(task);
-      if (!d || isTaskInactive(task)) continue;
-      if (d.state === "sending" || d.state === "submitted" && now.getTime() - Date.parse(d.sent_at ?? d.queued_at) > 60_000) {
-        save(fresh, task, { ...d, state: "uncertain", reason: "Delivery needs reconciliation; no automatic resend" });
-        reconciled = true;
-      }
-      if (d.state === "claimed" && (d.pane_id || d.terminal)) {
+      if (!d || isTaskInactive(task) || task.status === "blocked") continue;
+      if (d.state === "running" && (d.pane_id || d.terminal)) {
         if (!runtime.alive(d)) {
-          save(fresh, task, { ...d, state: "uncertain", reason: "Claimed agent disappeared or changed session; verify before retrying" });
+          save(fresh, task, { ...d, state: "failed", reason: "Assigned agent exited or changed session; inspect before retrying" });
           reconciled = true;
         }
       }
     }
     if (reconciled) fresh = loadProject(project.root);
-    const pending = fresh.tasks.filter((task) => !isTaskInactive(task) && deliveryFor(task)?.state === "queued")
+    const pending = fresh.tasks.filter((task) => !isTaskInactive(task) && task.status !== "blocked" && deliveryFor(task)?.state === "queued")
       .sort((a, b) => a.priority.localeCompare(b.priority) || deliveryFor(a)!.queued_at.localeCompare(deliveryFor(b)!.queued_at) || a.id.localeCompare(b.id));
     const outcomes: QueueOutcome[] = [];
     for (const original of pending) {
@@ -137,7 +145,7 @@ export function pumpQueue(project: Project, backend: Herdr | TaskRuntime, now = 
         const feature = dispatchFeature(fresh, task, role);
         const featureKeyForTask = feature && (task.meta.feature_dispatched !== true || task.meta.feature_workspace === true) && featureKey(feature);
         const occupied = featureKeyForTask && fresh.tasks.find(other => {
-          if (other.id === task.id || isTaskInactive(other)) return false;
+          if (other.id === task.id || isTaskInactive(other) || other.status === "blocked") return false;
           const assignment = deliveryFor(other);
           if (other.status === "todo" && (!assignment || assignment.state === "queued" || assignment.state === "failed")) return false;
           const scope = scopeFor(fresh, other);
@@ -164,18 +172,21 @@ export function pumpQueue(project: Project, backend: Herdr | TaskRuntime, now = 
         receiver = runtime.receiver(fresh, role, task, d);
       }
       catch (error) {
-        if (error instanceof WorkspaceProvisionError) {
-          const reason = `Feature workspace request failed: ${error.message}`;
-          save(fresh, task, { ...d, state: "failed", reason }, priorWorkspace);
+        if (error instanceof DeliveryRejected) {
+          hold(error.message);
+        } else {
+          const message = error instanceof Error ? error.message : String(error);
+          const reason = error instanceof WorkspaceProvisionError ? `Feature workspace request failed: ${message}` : message;
+          save(fresh, task, { ...d, state: "failed", reason }, error instanceof WorkspaceProvisionError ? priorWorkspace : {});
           outcomes.push({ id: task.id, state: "failed", reason });
-        } else hold(`Agent startup failed: ${error instanceof Error ? error.message : String(error)}`);
+        }
         continue;
       }
-      if (receiver) {
-        const occupied = fresh.tasks.find((other) => other.id !== task.id && !isTaskInactive(other) &&
-          sameReceiver(deliveryFor(other) ?? {}, receiver!.target) && deliveryFor(other)?.state !== "queued");
+      if (receiver && taskScoped(task, role)) {
+        const occupied = fresh.tasks.find((other) => other.id !== task.id && !isTaskInactive(other) && other.status !== "blocked" &&
+          sameReceiver(deliveryFor(other) ?? {}, receiver!.target) && deliveryFor(other)?.state === "running");
         if (occupied) {
-          hold(deliveryFor(occupied)?.state === "uncertain" ? `Waiting to reconcile delivery #${occupied.id}` : `Session is processing #${occupied.id}`);
+          hold(`Session is processing #${occupied.id}`);
           continue;
         }
       }
@@ -186,19 +197,26 @@ export function pumpQueue(project: Project, backend: Herdr | TaskRuntime, now = 
         hold(reason);
         continue;
       }
-      const sending: Delivery = { ...d, ...runtime.scope, ...receiver.target, state: "sending", sent_at: now.toISOString(), reason: "" };
-      save(fresh, task, sending);
-      const args = `${task.id} --delivery ${d.id} --root ${teamCliPath(fresh.root)}`;
-      const claim = `herdr-team task claim ${args}`;
-      const handoff = `herdr-team task handoff ${args}`;
-      const inbox = `herdr-team inbox read ${d.id} --root ${teamCliPath(fresh.root)}`;
-      const prompt = `${assignmentPrompt(team, role.body, task, fresh.root)}\nTeam root: ${fresh.root}\nTask file: ${join(fresh.herdrDir, task.dir, TASK_BODY)}\nDelivery ID: ${d.id}\nClaim command: ${claim}\nRead this delivery: ${inbox}\nHandoff base command: ${handoff}`;
+      const sending: Delivery = { ...d, ...runtime.scope, ...receiver.target, state: "running", sent_at: now.toISOString(), reason: "" };
+      const handoffCmd = `herdr-team task handoff ${task.id} --root ${teamCliPath(fresh.root)}`;
+      const review = reviewFor(task);
+      const inline = deliveryBody(fresh, task, d);
+      const prompt = [
+        assignmentPrompt(team, role.body, task, fresh.root),
+        ...(inline ? ["", inline] : []),
+        "",
+        `Team root: ${fresh.root}`,
+        `Task file: ${join(fresh.herdrDir, task.dir, TASK_BODY)}`,
+        review && review.reviewer === task.role
+          ? `Handoff command: ${handoffCmd} --accept --summary "..." (or --reject --summary "...")`
+          : `Handoff command: ${handoffCmd} --summary "..."`,
+      ].join("\n");
       try {
         Object.assign(sending, receiver.submit(prompt));
       }
       catch (error) {
         const rejected = error instanceof DeliveryRejected || error instanceof HerdrError && ["agent_blocked", "agent_not_ready", "agent_not_found", "pane_not_found", "empty_agent_prompt"].includes(error.code ?? "");
-        const state = rejected ? "queued" : "uncertain";
+        const state = rejected ? "queued" : "failed";
         const reason = error instanceof HerdrError
           ? `Herdr submission failed (${error.code ?? "unknown"}); inspect the receiving agent before retrying`
           : error instanceof Error ? error.message : String(error);
@@ -206,12 +224,12 @@ export function pumpQueue(project: Project, backend: Herdr | TaskRuntime, now = 
         outcomes.push({ id: task.id, state, reason });
         continue;
       }
-      const submitted: Delivery = { ...sending, state: "submitted" };
+      const running: Delivery = { ...sending, state: "running" };
       const status = d.phase === "dispatch" ? "doing" : task.status;
-      commitTaskTransition(fresh, task, { delivery: submitted, status },
-        `- ${stamp(now)}  submitted ${d.id}  (${task.status} → ${status})\n<!-- team-operation:submit-${d.id} -->`);
-      outcomes.push({ id: task.id, state: "submitted" });
-      // Release promptly so the receiving agent can claim before other startups.
+      commitTaskTransition(fresh, task, { delivery: running, status },
+        `- ${stamp(now)}  sent ${d.id}  (${task.status} → ${status})\n<!-- team-operation:submit-${d.id} -->`);
+      outcomes.push({ id: task.id, state: "running" });
+      // Release promptly so concurrent operations can progress between launches.
       break;
     }
     runtime.refresh(fresh);
@@ -233,9 +251,9 @@ export function claimTask(project: Project, id: string, deliveryId: string, auth
     const d = deliveryFor(task);
     if (!d || d.id !== deliveryId || d.role !== task.role || isTaskInactive(task)) throw new TaskError("Stale or invalid delivery ID; do not start this task");
     authorize?.(task, d);
-    if (d.state === "claimed") return { id, delivery: d.id, duplicate: true };
-    if (!["submitted", "uncertain"].includes(d.state)) throw new TaskError(`Cannot claim a ${d.state} delivery`);
-    save(fresh, task, { ...d, state: "claimed", reason: "" }, d.phase === "dispatch" ? { status: "doing" } : {});
+    if (d.state !== "running") throw new TaskError(`Cannot claim a ${d.state} delivery`);
+    if (d.claimed_at) return { id, delivery: d.id, duplicate: true };
+    save(fresh, task, { ...d, state: "running", claimed_at: new Date().toISOString(), reason: "" }, d.phase === "dispatch" ? { status: "doing" } : {});
     return { id, delivery: d.id, duplicate: false };
   });
 }
@@ -243,14 +261,18 @@ export function claimTask(project: Project, id: string, deliveryId: string, auth
 export function retryDelivery(project: Project, id: string, runtime?: TaskRuntime): QueueOutcome {
   return withTeamLock(project, "queue", () => {
     const fresh = loadProject(project.root), task = findTask(fresh, id), d = deliveryFor(task);
-    if (!d || (d.state !== "uncertain" && d.state !== "failed") || isTaskInactive(task)) {
-      throw new TaskError("Only failed or uncertain deliveries can be retried; verify that any previous assignment is no longer running");
+    if (isTaskInactive(task)) throw new TaskError("Terminal tasks cannot be retried");
+    if (!d && task.status !== "blocked") throw new TaskError("No failed or blocked delivery to retry");
+    if (d && d.state !== "failed") {
+      throw new TaskError("Only failed deliveries can be retried; verify that any previous assignment is no longer running");
     }
-    runtime?.assertDelivery(d);
-    const replacement = { ...newDelivery(task.role, d.phase), ...runtime?.scope,
-      ...(d.sender === undefined ? {} : { sender: d.sender }),
-      ...(d.summary_ref && d.summary_length ? { summary_ref: d.summary_ref, summary_length: d.summary_length } : {}) };
-    writeTaskMeta(fresh, task, { delivery: replacement });
+    if (d) runtime?.assertDelivery(d);
+    const phase = d?.phase ?? (task.status === "todo" ? "dispatch" : "handoff");
+    const replacement = { ...newDelivery(task.role, phase), ...runtime?.scope,
+      ...(d?.sender === undefined ? {} : { sender: d.sender }),
+      ...(d?.summary_ref && d?.summary_length ? { summary_ref: d.summary_ref, summary_length: d.summary_length } : {}) };
+    const statusPatch = task.status === "blocked" ? { status: phase === "handoff" ? "review" : "doing" } : {};
+    writeTaskMeta(fresh, task, { ...statusPatch, delivery: replacement });
     return { id, state: "queued" };
   });
 }

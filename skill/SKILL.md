@@ -50,8 +50,9 @@ TEAM.md 不存在时，先按 [setup：团队约定](references/setup.md#团队�
 | 看团队与项目 | `team status`、`project list`、`role list`、`iteration list` |
 | 需求/缺陷 | `issue list [--all]`、`issue show ID`、`issue create "标题" [--type defect] [--iteration V] --body-file - [--acceptance T]`、`issue update ID [--iteration V] [--body-file -]`、`issue link ISSUE TASK`、`issue accept ID` |
 | 建卡与派活 | `task create "标题" --role R [--requirement ID] [--handoff A,B] [--feature F --iteration V] --body-file -`、`task update ID [...] [--body-file -] [--force]`、`task dispatch ID` |
-| 查任务 | `task list [--all]`、`task show ID` |
-| 接棒与交棒 | `task claim ID --delivery D`、`inbox read D`、`task handoff ID --delivery D --summary T` |
+| 查任务 | `task list [--all]`、`task show ID`、`task retry ID` |
+| 交棒 | `task handoff ID --summary T [--commit [SHA] | --accept [SHA] | --reject]` |
+| 外部邮件 | `inbox list`、`inbox read MAIL_ID`、`inbox ack MAIL_ID` |
 | 归档 | `iteration archive V`、`issue archive ID` |
 
 `--body-file -` 从 stdin 读正文，用 heredoc 传入，不另建临时文件；中文标题会自动生成 slug。

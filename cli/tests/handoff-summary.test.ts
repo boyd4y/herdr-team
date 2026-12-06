@@ -41,7 +41,7 @@ test("交付摘要在通知下游前落入 task.md，保留原描述，并提示
 
 test("下游不可用或发送失败也保留摘要，不靠终端恢复交付", () => fixture((root, herdr) => {
   herdr.agentPrompt = () => { throw new Error("agent unavailable"); };
-  expect(handoff(loadProject(root), herdr, "0001", new Date(), { summary: "可恢复交付：报告 report.md" })).toMatchObject({ prompted: false, queueState: "uncertain" });
+  expect(handoff(loadProject(root), herdr, "0001", new Date(), { summary: "可恢复交付：报告 report.md" })).toMatchObject({ prompted: false, queueState: "failed" });
   expect(loadProject(root).tasks[0]!.body).toContain("可恢复交付：报告 report.md");
 }));
 
@@ -95,27 +95,24 @@ test("真实 CLI 支持 summary / summary-file，校验输入后才流转，并�
   expect(cli("handoff", "0001", "--summary", "x", "--summary-file", "missing.md").code).not.toBe(0);
   expect(cli("handoff", "0001", "--summary-file", "missing.md").code).not.toBe(0);
   expect(cli("handoff", "0001", "--summary", " ").code).not.toBe(0);
-  const summary = "完成实现；验证结果见 report.md。".padEnd(399, "字") + "🙂";
-  const long = summary + "长";
-  expect(cli("handoff", "0001", "--summary", long).stderr).toContain("exceeds 400 characters");
-  writeFileSync(join(root, "summary.md"), long);
-  expect(cli("handoff", "0001", "--summary-file", "summary.md").stderr).toContain("exceeds 400 characters");
+  const summary = "完成实现；验证结果见 report.md。".padEnd(499, "字") + "🙂";
+  const veryLong = summary.padEnd(1300, "长");
   expect(loadProject(root).tasks).toEqual(before);
   herdrForSummary(root);
-  writeFileSync(join(root, "summary.md"), summary + "\n");
+  writeFileSync(join(root, "summary.md"), veryLong + "\n");
   const first = cli("handoff", "0001", "--summary-file", "summary.md");
   expect(first.code).toBe(0);
   expect(JSON.parse(first.stdout)).toMatchObject({ summarySaved: true, prompted: false, queueState: "queued" });
   const delivery = loadProject(root).tasks[0]!.meta.delivery as { id: string };
-  expect(JSON.parse(cli("inbox", "list", "--role", "docs").stdout)).toMatchObject([
-    { id: "0001", role: "docs", state: "queued", delivery: delivery.id },
-  ]);
+  // Inbox list only returns external email, not internal task deliveries.
+  expect(JSON.parse(cli("inbox", "list", "--role", "docs").stdout)).toEqual([]);
   expect(JSON.parse(cli("inbox", "list", "--role", "dev").stdout)).toEqual([]);
   expect(cli("queue").code).toBe(2);
   const task = JSON.parse(cli("tasks", "0001").stdout);
   expect(task.status).toBe("review");
-  expect(task.body).toContain(summary);
-  expect(JSON.parse(cli("inbox", "read", delivery.id).stdout).body).toBe(summary);
+  expect(task.body).toContain(summary.slice(0, 50));
+  expect(task.body).toContain("…");
+  expect(JSON.parse(cli("inbox", "read", delivery.id).stdout).body.endsWith("…")).toBe(true);
   const log = readFileSync(join(root, "daemon-home", "daemon.log"), "utf8");
   expect(log).toContain('"event":"task.handoff"');
   expect(log).not.toContain("完成实现");

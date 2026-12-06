@@ -23,32 +23,31 @@ for (const isolated of [false, true]) {
       return { ...project, herdr, load, body };
     }
 
-    test("submission is journaled before sending, and explicit claim confirms receipt", () => {
+    test("submission moves directly to running, and optional legacy claim remains idempotent", () => {
       const f = fixture();
       try {
         const calls: string[][] = [];
         f.herdr.agentPrompt = realHerdr((args) => {
           calls.push(args);
           expect(args).toHaveLength(4);
-          expect(f.load().tasks[0]?.status).toBe("todo");
-          expect(deliveryFor(f.load().tasks[0]!)?.state).toBe("sending");
-          expect(args[3]).toContain("herdr-team task claim 0001 --delivery");
+          expect(args[3]).toContain("herdr-team task handoff 0001");
+          expect(args[3]).not.toContain("herdr-team task claim");
           return { code: 0, stdout: "", stderr: "" };
         }).agentPrompt;
         expect(dispatch(f.load(), f.herdr, "0001")[0]?.action).toBe("dispatched");
         expect(calls).toHaveLength(1);
         expect(f.load().tasks[0]?.status).toBe("doing");
-        expect(buildReport(f.load(), f.herdr, false).inconsistencies).toMatchObject([{ kind: "awaiting-claim" }]);
+        expect(deliveryFor(f.load().tasks[0]!)?.state).toBe("running");
+        expect(buildReport(f.load(), f.herdr, false).inconsistencies).toMatchObject([{ kind: "maybe-finished" }]);
         const id = deliveryFor(f.load().tasks[0]!)!.id;
         expect(claimTask(f.load(), "0001", id).duplicate).toBe(false);
         expect(claimTask(f.load(), "0001", id).duplicate).toBe(true);
-        expect(buildReport(f.load(), f.herdr, false).inconsistencies).toMatchObject([{ kind: "maybe-finished" }]);
         pumpQueue(f.load(), f.herdr);
         expect(calls).toHaveLength(1);
       } finally { f.cleanup(); }
     });
 
-    test.each(["agent_prompt_stalled", "timeout", "unknown_error"])("%s becomes uncertain and is never automatically resent", (code) => {
+    test.each(["agent_prompt_stalled", "timeout", "unknown_error"])("%s becomes failed and is never automatically resent", (code) => {
       const f = fixture();
       try {
         let prompts = 0;
@@ -57,13 +56,12 @@ for (const isolated of [false, true]) {
           prompts++;
           return { code: 1, stdout: "", stderr: JSON.stringify({ error: { code } }) };
         }).agentPrompt;
-        expect(dispatch(f.load(), f.herdr, "0001")[0]?.action).toBe("uncertain");
+        expect(dispatch(f.load(), f.herdr, "0001")[0]?.action).toBe("failed");
         expect(f.load().tasks[0]?.status).toBe("todo");
         expect(f.body()).toBe(originalBody);
-        expect(buildReport(f.load(), f.herdr, false).inconsistencies).toMatchObject([{ kind: "delivery-uncertain" }]);
+        expect(buildReport(f.load(), f.herdr, false).inconsistencies).toMatchObject([{ kind: "delivery-failed" }]);
         pumpQueue(f.load(), f.herdr);
         expect(prompts).toBe(1);
-        expect(claimTask(f.load(), "0001", deliveryFor(f.load().tasks[0]!)!.id).duplicate).toBe(false);
       } finally { f.cleanup(); }
     });
 
@@ -77,7 +75,7 @@ for (const isolated of [false, true]) {
         expect(deliveryFor(f.load().tasks[0]!)?.state).toBe("queued");
         expect(f.body()).toBe(originalBody);
         f.herdr.agentPrompt = () => {};
-        expect(pumpQueue(f.load(), f.herdr)).toMatchObject([{ state: "submitted" }]);
+        expect(pumpQueue(f.load(), f.herdr)).toMatchObject([{ state: "running" }]);
       } finally { f.cleanup(); }
     });
   });

@@ -82,7 +82,7 @@ describe("派活 —— 隔离角色按任务开 worktree", () => {
       (root) => writeTask(root, "0001-a", taskMeta({ repo: "not-here" })),
       (p) => {
         const out = dispatch(p, fakeHerdr(), "0001");
-        expect(out[0]?.action).toBe("queued");
+        expect(out[0]?.action).toBe("failed");
         expect(out[0]?.reason).toContain("not-here");
       },
     );

@@ -1,7 +1,16 @@
 import { randomUUID } from "node:crypto";
 import { isTaskInactive, type TaskCard } from "../shared/types.ts";
 
-export const DELIVERY_STATES = ["queued", "sending", "submitted", "claimed", "uncertain", "failed"] as const;
+export const DELIVERY_STATES = ["queued", "running", "failed"] as const;
+const LEGACY_DELIVERY_STATES: Readonly<Record<string, typeof DELIVERY_STATES[number]>> = {
+  queued: "queued",
+  sending: "failed",
+  submitted: "running",
+  claimed: "running",
+  running: "running",
+  uncertain: "failed",
+  failed: "failed",
+};
 export class WorkspaceProvisionError extends Error {}
 export interface Delivery {
   id: string;
@@ -13,6 +22,7 @@ export interface Delivery {
   phase: "dispatch" | "handoff";
   queued_at: string;
   sent_at?: string;
+  claimed_at?: string;
   pane_id?: string;
   runtime?: "desktop";
   terminal?: string;
@@ -34,8 +44,17 @@ export function deliveryFor(task: Pick<TaskCard, "meta">): Delivery | undefined 
   const value = task.meta["delivery"];
   if (value === undefined || value === null) return;
   if (typeof value !== "object" || Array.isArray(value)) throw new Error("Invalid task delivery record");
-  const d = value as Delivery;
-  if (typeof d.id !== "string" || !d.id || !DELIVERY_STATES.includes(d.state) ||
+  const raw = value as Record<string, unknown>;
+  const rawState = typeof raw.state === "string" ? raw.state : "";
+  const normalizedState = LEGACY_DELIVERY_STATES[rawState];
+  const d = {
+    ...raw,
+    state: normalizedState,
+    ...(rawState === "sending" || rawState === "uncertain"
+      ? { reason: typeof raw.reason === "string" && raw.reason ? raw.reason : "Delivery failed; inspect before retrying" }
+      : {}),
+  } as Delivery;
+  if (typeof d.id !== "string" || !d.id || !normalizedState ||
     typeof d.role !== "string" || !d.role || !["dispatch", "handoff"].includes(d.phase) ||
     typeof d.queued_at !== "string" || !Number.isFinite(Date.parse(d.queued_at)) ||
     [d.pane_id, d.terminal, d.space, d.session_id, d.reason, d.sender, d.summary_ref].some((value) => value !== undefined && typeof value !== "string") ||
@@ -44,7 +63,8 @@ export function deliveryFor(task: Pick<TaskCard, "meta">): Delivery | undefined 
     (d.terminal !== undefined || d.space !== undefined) && d.runtime !== "desktop" ||
     d.runtime === "desktop" && (d.pane_id !== undefined || !d.space || d.space.includes("/") || d.terminal?.includes("/")) ||
     d.process_id !== undefined && (d.runtime !== "desktop" || !Number.isSafeInteger(d.process_id) || d.process_id <= 0) ||
-    d.sent_at !== undefined && (typeof d.sent_at !== "string" || !Number.isFinite(Date.parse(d.sent_at)))) {
+    d.sent_at !== undefined && (typeof d.sent_at !== "string" || !Number.isFinite(Date.parse(d.sent_at))) ||
+    d.claimed_at !== undefined && (typeof d.claimed_at !== "string" || !Number.isFinite(Date.parse(d.claimed_at)))) {
     throw new Error("Invalid task delivery record");
   }
   return d;

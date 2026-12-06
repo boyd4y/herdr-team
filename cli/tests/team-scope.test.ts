@@ -99,7 +99,6 @@ describe("两个项目同名角色、同号任务的隔离", () => {
     herdr.state.agents = ["dev", "docs"].map((name) => ({ name, pane_id: `b:p-${name}`, workspace_id: "b", tokens: { team_project: projectKey(b) } }));
     expect(dispatch(a, herdr, "0001")[0]!.action).toBe("dispatched");
     expect(loadProject(a.root).tasks[0]!.status).toBe("doing");
-    expect(() => handoff(loadProject(a.root), herdr, "0001")).toThrow(/Claim/);
     expect(herdr.calls.filter((call) => call.startsWith("agent prompt")).every((call) => !call.split(" ")[2]?.startsWith("b:"))).toBe(true);
     expect(buildReport(loadProject(a.root), herdr, false).roles.find((role) => role.role === "dev")!.herdrStatus).toBe("per-task");
   }));
@@ -146,12 +145,12 @@ test("两个项目的隔离任务 0001 各起自己的 worktree agent", () => fi
   expect(ownB[0]!.tokens?.team_task_id).toBe("0001");
 }));
 
-test("handoff retains a queued delivery when the target is ambiguous", () => fixture((a, _b, herdr) => {
+test("handoff marks delivery failed when the target is ambiguous", () => fixture((a, _b, herdr) => {
   herdr.state.agents = ["one", "two"].map((name) => ({ name, pane_id: `a:p-${name}`, workspace_id: "a",
     tokens: { team_project: projectKey(a), team_role: "docs", team_task_id: "0001" } }));
   const file = join(a.herdrDir, "tasks/0001-a/.task.yaml");
   const before = readFileSync(file, "utf8");
-  expect(handoff(a, herdr, "0001")).toMatchObject({ prompted: false, queueState: "queued" });
+  expect(handoff(a, herdr, "0001")).toMatchObject({ prompted: false, queueState: "failed" });
   expect(readFileSync(file, "utf8")).not.toBe(before);
   expect(herdr.calls.some((call) => call.startsWith("agent prompt"))).toBe(false);
 }));
@@ -165,7 +164,7 @@ test.each([false, true])("同分支的外项目 worktree 不能复用或回收�
   const trees = herdr.worktreeList(b.root);
   herdr.worktreeList = () => trees;
   herdr.calls.length = 0;
-  expect(dispatch(project, herdr, "0001")[0]!.action).toBe("queued");
+  expect(dispatch(project, herdr, "0001")[0]!.action).toBe("failed");
   expect(loadProject(a.root).tasks[0]!.status).toBe("todo");
   expect(cleanupTask(project, herdr, { ...project.tasks[0]!, status: "done" }).action).toBe("foreign");
   expect(herdr.calls.some((call) => /^(agent (start|prompt)|worktree remove)/.test(call))).toBe(false);

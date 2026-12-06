@@ -28,8 +28,7 @@ export function inboxReceipts(task: TaskCard): Receipt[] {
     [item.id, item.role, item.subject, item.queued_at].every(value => typeof value === "string")) : [];
 }
 
-const deliveryLabels = { queued: "Waiting to send", sending: "Sending", submitted: "Awaiting claim",
-  claimed: "In progress", uncertain: "Needs reconciliation", failed: "Workspace request failed" };
+const deliveryLabels = { queued: "Waiting to send", running: "In progress", failed: "Delivery failed" };
 
 export function inboxDeliveries(project: Project, includeRead: boolean, role?: string) {
   return project.tasks.flatMap(task => {

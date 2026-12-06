@@ -28,8 +28,15 @@ export const mockReply = (request: string) => turns.find(candidate => candidate.
 
 type MockTui = Awaited<ReturnType<typeof import("../mock-tui.ts").openMockTui>>;
 type Assignment = (tui: MockTui, signal: AbortSignal) => Promise<void>;
+type FollowUp = (tui: MockTui, signal: AbortSignal, request: string) => Promise<boolean>;
 
-export async function runMockSession(harness: MockHarness, prompt = "", assignment?: Assignment, fast = false) {
+export async function runMockSession(
+  harness: MockHarness,
+  prompt = "",
+  assignment?: Assignment,
+  fast = false,
+  followUp?: FollowUp,
+) {
   const { openMockTui } = await import("../mock-tui.ts");
   const initialPrompt = prompt.trim();
   const cwd = process.cwd();
@@ -44,6 +51,7 @@ export async function runMockSession(harness: MockHarness, prompt = "", assignme
     fast,
     deferInput: Boolean(initialPrompt),
     async submit(request, signal) {
+      if (followUp && await followUp(tui, signal, request)) return;
       const turn = mockReply(request);
       report("working", harness);
       if (/\breply\b.*\bjust\s+PONG\b/i.test(request)) {

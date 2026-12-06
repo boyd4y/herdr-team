@@ -68,7 +68,7 @@ test("new task execution ignores resident role slots and busy conversations", ()
   first.agent_status = "working";
   dispatch(f.load(), f.herdr, "0002");
   expect(f.task().meta.execution).toBe("task");
-  expect(f.task("0002").meta.delivery).toMatchObject({ state: "submitted" });
+  expect(f.task("0002").meta.delivery).toMatchObject({ state: "running" });
   expect(f.herdr.state.agents.some((a) => a.name === "dev-0002")).toBe(true);
   expect(f.herdr.calls.filter((c) => c.startsWith("worktree create"))).toHaveLength(2);
   expect(f.herdr.calls.some((c) => c.startsWith("agent prompt conversation"))).toBe(false);
@@ -95,10 +95,13 @@ test("lead always starts one resident session and queues its tasks without creat
   const role = f.load().roles.find((role) => role.name === "lead")!;
   expect(savedResumeArgs(f.load(), role)).toEqual(["resume", "lead-native"]);
   expect(lead.tokens).toMatchObject({ team_session: "resident", team_task: "#0001" });
-  expect(pumpQueue(f.load(), f.herdr)).toMatchObject([{ id: "0002", state: "queued", reason: "Session is processing #0001" }]);
-  handoff(f.load(), f.herdr, "0001", new Date(), { delivery: first, summary: "Planning complete" });
+  // Resident lead waits while working, then accepts #0002 when idle even if #0001 is still open.
+  lead.agent_status = "working";
+  expect(pumpQueue(f.load(), f.herdr)).toMatchObject([{ id: "0002", state: "queued", reason: "Agent is working" }]);
+  lead.agent_status = "idle";
   pumpQueue(f.load(), f.herdr);
-  expect(f.task("0002").meta.delivery).toMatchObject({ state: "submitted", pane_id: lead.pane_id });
+  expect(f.task("0002").meta.delivery).toMatchObject({ state: "running", pane_id: lead.pane_id });
+  handoff(f.load(), f.herdr, "0001", new Date(), { delivery: first, summary: "Planning complete" });
   expect(f.herdr.state.agents.some((agent) => agent.name?.startsWith("lead-"))).toBe(false);
   expect(f.herdr.calls.some((call) => call.startsWith("worktree create"))).toBe(false);
 }));
@@ -163,7 +166,7 @@ test("cancelled prerequisites do not satisfy real dependencies, independent task
   dispatch(f.load(), f.herdr, "0001");
   dispatch(f.load(), f.herdr, "0003");
   expect(f.task().meta.delivery).toMatchObject({ state: "queued", reason: "Waiting for 0002" });
-  expect(f.task("0003").meta.delivery).toMatchObject({ state: "submitted" });
+  expect(f.task("0003").meta.delivery).toMatchObject({ state: "running" });
 }));
 
 test("acceptance cannot silently include modified tracked verification files", () => fixture((f) => {
@@ -251,7 +254,7 @@ test("legacy unsent cards migrate to task sessions without changing already-issu
   claimCurrent(f.root);
   pumpQueue(f.load(), f.herdr);
   expect(f.task("0002").meta.execution).toBe("task");
-  expect(f.task("0002").meta.delivery).toMatchObject({ state: "submitted" });
+  expect(f.task("0002").meta.delivery).toMatchObject({ state: "running" });
   expect(JSON.parse(original).pane_id).toBe((f.task().meta.delivery as any).pane_id);
 }));
 
@@ -292,7 +295,7 @@ test("task dev and test save different native sessions in the same worktree; dow
   expect(savedResumeArgs(p, devRole, devScope)).toEqual(["resume", "dev-native"]);
   expect(savedResumeArgs(p, testRole, testScope)).toEqual(["resume", "test-native"]);
   // Reading/saving session identity cannot advance the delivery or handoff chain.
-  expect(f.task().meta.delivery).toMatchObject({ id: delivery, state: "claimed" });
+  expect(f.task().meta.delivery).toMatchObject({ id: delivery, state: "running" });
 }));
 
 test("task late reports preserve existing IDs when absent and reject wrong checkout or duplicate task identities", () => fixture((f) => {
@@ -348,4 +351,16 @@ test("task records do not leak to other tasks or projects and malformed records 
   f.herdr.calls.length = 0;
   expect(() => taskAgent(f.load(), f.herdr, role, f.task())).toThrow(/session record/);
   expect(f.herdr.calls.some((c) => c.startsWith("agent start"))).toBe(false);
+}));
+
+test("handoff supports bare --commit (branch HEAD) and bare --accept (assigned review commit) without --delivery", () => fixture((f) => {
+  f.add("Auto SHA handoff");
+  dispatch(f.load(), f.herdr, "0001");
+  const sha = f.commit();
+  const submitted = handoff(f.load(), f.herdr, "0001", new Date(), { commit: true, summary: "Submitted HEAD" });
+  expect(submitted.status).toBe("review");
+  expect(f.task().meta.review).toMatchObject({ commit: sha, reviewer: "test" });
+  const approved = handoff(f.load(), f.herdr, "0001", new Date(), { accept: true, summary: "Accepted assigned commit" });
+  expect(approved.queueState).toBe("merge-queued");
+  expect(acceptanceFor(f.task())?.commit).toBe(sha);
 }));

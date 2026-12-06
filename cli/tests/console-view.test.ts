@@ -271,17 +271,16 @@ describe("formatStatusLine", () => {
 
   test("queued deliveries appear between task counts and attention, without counting other flows", () => {
     const queued = deliveryTask("0001", "queued");
-    const sending = deliveryTask("0002", "sending");
-    const submitted = deliveryTask("0003", "submitted");
-    const uncertain = deliveryTask("0004", "uncertain");
-    expect(line([queued, sending, submitted, uncertain])).toBe("team: 4 todo · 1 queued · 1 to check");
-    expect(line([sending, submitted])).toBe("team: 2 todo");
+    const running = deliveryTask("0002", "running");
+    const failed = deliveryTask("0004", "failed");
+    expect(line([queued, running, failed])).toBe("team: 3 todo · 1 queued · 1 to check");
+    expect(line([running])).toBe("team: 1 todo");
     const blocked = task("0005", "blocked", "Blocked", "P1", "blocked", "dev");
     const broken = task("0006", "bad", "Bad", "P1", "todo", "dev");
     delete broken.meta["title"];
     expect(line([queued, blocked, broken])).toBe("team: 2 todo · 1 queued · 1 blocked · 1 ✗");
     const finished = { ...queued, status: "done" };
-    const cancelled = { ...sending, status: "cancelled" };
+    const cancelled = { ...running, status: "cancelled" };
     expect(line([finished, cancelled])).toBe("");
   });
 
@@ -733,7 +732,7 @@ describe("OpenTUI Console", () => {
     const state = freshState({ showAll: true });
     const frames = [0, 5000, 10000, 15000, 35000, 45000, 50000].map(ms => sampleConsole(state, ms));
     expect(frames.map(frame => frame.model.tasks[0]?.role)).toEqual(["dev", "test", "test", "dev", "doc", "doc", "dev"]);
-    expect(deliveryState(frames[1]!.model.tasks[0]!)).toBe("submitted");
+    expect(deliveryState(frames[1]!.model.tasks[0]!)).toBe("queued");
     expect(frames[5]!.model.tasks[0]?.status).toBe("done");
     expect(frames.every(frame => frame.model.problems.length === 0)).toBe(true);
     const screen = await createTestRenderer({ width: 120, height: 36 });

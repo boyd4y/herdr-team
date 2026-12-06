@@ -288,7 +288,7 @@ export async function daemonPass(key: string, operation?: WorkerOperation): Prom
     })() : [];
     const panes = [...new Set([...taskPanes, ...mailPanes, ...cleanupPanes])].sort();
     const deliveries = logRows(fresh);
-    return { team, project, response: { more: outcomes.some(row => row.state === "submitted"), deadline, panes, deliveries } };
+    return { team, project, response: { more: outcomes.some(row => row.state === "running"), deadline, panes, deliveries } };
   });
   if (!result) return;
   if (result.response) {

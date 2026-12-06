@@ -110,13 +110,12 @@ A task can stand alone or link to one issue. An issue can link to several tasks.
 Open a link from either detail view. The CLI accepts `--requirement R0001` when
 creating a task and `backlog link R0001 0001` for an existing task.
 
-**Inbox** groups external **Email** and **Internal messages**. Both show a sender,
-recipient, subject, and message body. **Active / Trash** selects the folder, and
-**All / Unread / Read** filters messages by read status. Opening an email marks it
-as read. An internal message becomes read after the recipient successfully hands
-off the assignment. Open an internal message to read it or follow its link to
-the associated task. Trash shows why an email could not be routed. See the
-[handoff guide](skill/references/handoff.md#inbox-与投递) for how agents process messages.
+**Inbox** shows external **Email** with sender, recipient, subject, and message body.
+**Active / Trash** selects the folder, and **All / Unread / Read** filters messages by
+read status. Opening an email marks it as read. Trash shows why an email could not be
+routed. Task delivery state, queuing reasons, failures, and Retry actions live directly
+on each **Task** card. See the [handoff guide](skill/references/handoff.md#inbox-与投递)
+for how agents process email and task handoffs.
 
 The layout uses Herdr's shipped Spaces, Tabs, Files and Changes mods.
 

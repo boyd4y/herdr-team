@@ -249,7 +249,9 @@ export function closeRegisteredDesktopTaskAgents(project: Project, team: DaemonT
   });
   if (members.length) {
     for (const result of cleanDesktopTasks(project, client, binding, undefined, members.map(task => task.id))) {
-      logDaemon("task.cleaned", { project: project.root, task: result.id, state: result.action, reason: result.note });
+      if (result.action === "removed" || result.action === "failed") {
+        logDaemon("task.cleaned", { project: project.root, task: result.id, state: result.action, reason: result.note });
+      }
     }
   }
 }

@@ -144,17 +144,33 @@ function modelArgument(argv, kind) {
 
 function sentDelivery(task) {
   const delivery = task.meta?.delivery;
-  return delivery?.role === task.role && ["sending", "submitted", "claimed", "uncertain"].includes(delivery?.state) ? delivery : null;
+  return delivery?.role === task.role && ["running", "sending", "submitted", "claimed", "uncertain"].includes(delivery?.state) ? delivery : null;
+}
+
+export function taskDeliveryNotice(task) {
+  if (taskFolder(task) !== "current" || task.status === "done") return null;
+  const delivery = task.meta?.delivery;
+  if (!delivery || typeof delivery !== "object") return null;
+  if (delivery.state === "failed" || delivery.state === "uncertain") {
+    return { state: "failed", label: "Failed", reason: delivery.reason || "Delivery failed", retryable: true };
+  }
+  if (delivery.state === "queued") {
+    return { state: "queued", label: "Queued", reason: delivery.reason || "Waiting to send", retryable: false };
+  }
+  return null;
 }
 
 function taskTerminal(task, role, delivery) {
   if (delivery?.runtime !== "desktop" || typeof delivery.id !== "string" || !delivery.id || !delivery.space) return null;
   const instances = role?.instances?.filter(terminal => {
     const labels = terminal.labels;
-    return labels?.["team.runtime"] === "desktop" && labels["team.role"] === task.role && labels["team.task"] === task.id &&
-      labels["team.delivery"] === delivery.id && (labels["team.owner_space"] ?? labels["herdr.space"]) === delivery.space &&
-      (!delivery.terminal || terminal.address?.split("/").at(-1) === delivery.terminal) &&
-      (!delivery.process_id || terminal.pid === delivery.process_id) && terminal.program?.agent === true;
+    if (labels?.["team.runtime"] !== "desktop" || labels["team.role"] !== task.role ||
+        (labels["team.owner_space"] ?? labels["herdr.space"]) !== delivery.space ||
+        (delivery.terminal && terminal.address?.split("/").at(-1) !== delivery.terminal) ||
+        (delivery.process_id && terminal.pid !== delivery.process_id) ||
+        terminal.program?.agent !== true) return false;
+    if (labels["team.session"] === "resident") return true;
+    return labels["team.task"] === task.id && labels["team.delivery"] === delivery.id;
   });
   return instances?.length === 1 ? instances[0] : null;
 }
@@ -186,11 +202,13 @@ function reportedStatus(instances) {
 export function flowNodes(task, roles) {
   if (!task) return [];
   const folder = taskFolder(task);
+  const notice = taskDeliveryNotice(task);
   const delivery = task.meta?.integration ? null : sentDelivery(task);
   return [task.role, ...(folder === "current" ? task.handoff ?? [] : [])].map((name, index) => {
     const role = roles.find(role => role.name === name);
     const report = index === 0 ? terminalStatus(taskTerminal(task, role, delivery)) : undefined;
     const status = index ? "next" : folder !== "current" ? folder : task.status === "done" ? "done" : task.status === "blocked" ? "blocked"
+      : notice?.state === "failed" ? "failed" : notice?.state === "queued" ? "queued"
       : task.status === "todo" ? "ready" : !rank[report] ? "assigned" : report === "done" ? "awaiting handoff" : report === "blocked" ? "needs input" : report;
     return { name, status, harness: role?.harness ?? "—", model: role?.model ?? "default" };
   });

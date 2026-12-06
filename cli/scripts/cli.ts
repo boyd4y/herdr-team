@@ -17,7 +17,7 @@ import { addRole, formatRoles, removeRole, RoleError } from "./lib/team/roles.ts
 import { realHerdr, type Herdr } from "./lib/runtime/herdr.ts";
 import { refreshSidebar } from "./lib/ui/sidebar.ts";
 import { claimTask, retryDelivery } from "./lib/dispatch/queue.ts";
-import { inboxDeliveries, readInboxDelivery } from "./lib/dispatch/inbox.ts";
+import { readInboxDelivery } from "./lib/dispatch/inbox.ts";
 import { dispatch, down, LaunchError, up, workspaceLabelFor } from "./lib/dispatch/launch.ts";
 import { agentStatusLabel, buildReport, formatReport, formatTaskDetail, formatTasks } from "./lib/ui/status.ts";
 import { createTask, editTask, findTask, linkRequirementTask, setTaskDisposition, TaskError } from "./lib/tasks/cards.ts";
@@ -100,7 +100,7 @@ Commands:
   service     List and control services in a local Desktop workspace
   role        Manage team roles
   agents      Inspect and run agent presets
-  inbox       Read email and manage task deliveries
+  inbox       Read external email and manage mail actions
   space       Inspect and manage project bindings
   daemon      Manage the shared delivery service
   agentmail   Check AgentMail and route mail to projects
@@ -154,8 +154,9 @@ const TASK_USAGE = `Usage: herdr-team task <subcommand> [arguments] [options]
   restore ID                  Return a task from Archive or Trash
   delete ID                   Move a task to Trash
   dispatch ID                 Enqueue one task for delivery
-  claim ID                    Claim a delivery
-  handoff ID                  Advance a claimed delivery
+  retry ID                    Requeue a failed or blocked task
+  claim ID                    Claim a delivery (legacy no-op)
+  handoff ID                  Advance a running delivery
   merge                       Integrate approved changes
   clean                       Reclaim finished worktrees
 
@@ -829,10 +830,19 @@ function cmdStatus(args: string[], name = "status"): number {
 }
 
 async function cmdHandoff(args: string[], name = "handoff"): Promise<number> {
+  const normalized: string[] = [];
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i]!;
+    if ((arg === "--accept" || arg === "--commit") && (args[i + 1] === undefined || args[i + 1]!.startsWith("--"))) {
+      normalized.push(`${arg}=HEAD`);
+    } else {
+      normalized.push(arg);
+    }
+  }
   const values = ["root", "summary", "summary-file", "delivery", "commit", "accept", "pr"];
-  const parsed = parseArgs(args, values);
+  const parsed = parseArgs(normalized, values);
   if (parsed.flags.has("help")) {
-    process.stdout.write(`Usage: herdr-team ${name} ID [--delivery ID] [--summary TEXT | --summary-file FILE] [--commit SHA | --accept SHA [--pr URL] | --reject] [--root DIR | --project ID] [--json]\nSummaries may contain up to ${HANDOFF_SUMMARY_LIMIT} characters. Link to detailed evidence.\nUse --commit to submit a revision, --accept to approve it, or --reject to return it to the developer. Final approval queues integration.\n`);
+    process.stdout.write(`Usage: herdr-team ${name} ID [--delivery ID] [--summary TEXT | --summary-file FILE] [--commit [SHA] | --accept [SHA] [--pr URL] | --reject] [--root DIR | --project ID] [--json]\nSummaries over ${HANDOFF_SUMMARY_LIMIT} characters are trimmed automatically. Link to detailed evidence.\nUse --commit to submit a revision (defaults to HEAD), --accept to approve it (defaults to the assigned review commit), or --reject to return it to the developer.\n`);
     return 0;
   }
   checkOptions(parsed, values, ["reject"]);
@@ -1195,6 +1205,26 @@ async function cmdDispatch(args: string[], name = "dispatch"): Promise<number> {
   return out(parsed, result, lines.join("\n"));
 }
 
+async function cmdTaskRetry(args: string[], name = "task retry"): Promise<number> {
+  const parsed = parseArgs(args, ["root"]);
+  if (parsed.flags.has("help")) {
+    process.stdout.write(`Usage: herdr-team ${name} ID [--root DIR | --project ID] [--json]\nRequeue a failed or blocked task for automatic delivery.\n`);
+    return 0;
+  }
+  checkOptions(parsed, ["root"]);
+  if (parsed.pos.length !== 1) throw new UsageError(`${name} requires one task ID`);
+  const project = loadValidated(resolveRoot(parsed.values.get("root")), { taskBodies: false, roleBodies: false });
+  const runtime = taskRuntime(executionRuntime(project));
+  const daemon = await daemonStatus();
+  if (daemon.state !== "running" || !daemon.teams?.some(team => team.root === project.root)) {
+    throw new TaskError("Run herdr-team up to enable automatic delivery for this project before retrying.");
+  }
+  const result = retryDelivery(project, parsed.pos[0]!, runtime);
+  logDaemon("inbox.retry", { project: project.root, task: result.id, state: result.state });
+  await wakeDaemon(project.root);
+  return out(parsed, result, `#${result.id} is waiting for automatic delivery.`);
+}
+
 async function cmdClaim(args: string[], name = "claim"): Promise<number> {
   const parsed = parseArgs(args, ["root", "delivery"]);
   if (parsed.flags.has("help")) {
@@ -1300,11 +1330,10 @@ async function cmdInbox(args: string[]): Promise<number> {
     process.stdout.write("Usage: herdr-team inbox [list] [--role ROLE] [--root DIR | --project ID] [--all] [--json]\n" +
       "       herdr-team inbox [list] ROLE@PROJECT [--all] [--json]\n" +
       "       herdr-team inbox trash [ROLE@PROJECT | --role ROLE] [--root DIR] [--json]\n" +
-      "       herdr-team inbox retry <id> [--root DIR] [--json]\n" +
-      "       herdr-team inbox read <mail-id | delivery-id | task-id> [--root DIR] [--json]\n" +
+      "       herdr-team inbox read <mail-id> [--root DIR] [--json]\n" +
       "       herdr-team inbox <ack | restore> <mail-id> [--root DIR] [--json]\n" +
-      "--all includes handled internal deliveries and acknowledged email. Inbox trash shows email and its routing reason.\n" +
-      "Retry only after verifying that an uncertain delivery was not processed. Retries receive a new delivery ID.\n");
+      "       herdr-team inbox retry <task-id> [--root DIR] [--json]  (alias for task retry)\n" +
+      "Inbox displays external email for this project. --all includes acknowledged email.\n");
     return 0;
   }
   if ([...parsed.flags].some(flag => flag !== "json" && flag !== "all") ||
@@ -1386,9 +1415,6 @@ async function cmdInbox(args: string[]): Promise<number> {
     await wakeDaemon(project.root);
     return out(parsed, result, `#${result.id} is waiting for automatic delivery.`);
   }
-  const rows = trash ? [] : inboxDeliveries(project, all, role)
-    .map(({ summary_ref: _ref, summary_length: _length, phase: _phase, ...row }) => row)
-    .sort((a, b) => b.received_at.localeCompare(a.received_at));
   const mailStates = { conflict: "Routing conflict", pending: "Waiting to notify", sending: "Notifying",
     notified: "Awaiting acknowledgment", uncertain: "Notification needs review", acknowledged: "Acknowledged" };
   const mail = listMail(projectId, role ?? null, trash ? "trash" : all ? "all" : "active")
@@ -1402,14 +1428,10 @@ async function cmdInbox(args: string[]): Promise<number> {
     const date = new Date(value);
     return Number.isNaN(date.getTime()) ? "Unknown time" : `${stamp(date)}:${String(date.getSeconds()).padStart(2, "0")}`;
   };
-  const lines = [
-    ...rows.map(row => [`#${row.id}`, sanitize(row.sender ?? "") || "Unknown sender", `→ ${sanitize(row.recipient)}`,
-      row.read ? "Read" : "Unread", sanitize(row.subject), row.delivery].join("  ")),
-    ...mail.map(item => [mailTime(item.received_at), sanitize(item.subject) || "(No subject)", sanitize(item.sender) || "Unknown sender",
-      `→ ${sanitize(item.recipient)}`, item.read ? "Read" : "Unread", item.id, ...(trash ? [item.label] : [])].join("  ")),
-  ];
+  const lines = mail.map(item => [mailTime(item.received_at), sanitize(item.subject) || "(No subject)", sanitize(item.sender) || "Unknown sender",
+    `→ ${sanitize(item.recipient)}`, item.read ? "Read" : "Unread", item.id, ...(trash ? [item.label] : [])].join("  "));
   logDaemon("inbox.checked", { project: project.root, role, all, ...(trash ? { folder: "trash" } : {}), count: lines.length });
-  return out(parsed, [...rows, ...mail], lines.length ? lines.join("\n") : trash ? "Inbox trash is empty." : "Inbox is empty.");
+  return out(parsed, mail, lines.length ? lines.join("\n") : trash ? "Inbox trash is empty." : "Inbox is empty.");
 }
 
 function cmdTasks(args: string[], mode?: "list" | "show"): number {
@@ -1723,6 +1745,7 @@ async function main(argv: string[]): Promise<number> {
         restore: args => cmdTaskDisposition(args, "restore"),
         delete: args => cmdTaskDisposition(args, "delete"),
         dispatch: args => cmdDispatch(args, "task dispatch"),
+        retry: args => cmdTaskRetry(args, "task retry"),
         claim: args => cmdClaim(args, "task claim"),
         handoff: args => cmdHandoff(args, "task handoff"),
         merge: args => cmdMerge(args, "task merge"),

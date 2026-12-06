@@ -37,7 +37,7 @@ export function sample() {
       "",
       "## History",
       "- 2026-01-10 14:30 · Assigned to dev",
-      "- 2026-01-10 14:42 · Developer claimed the task",
+      "- 2026-01-10 14:42 · Developer started work",
     ].join("\n"),
     "0042": "Check that a team in another space or on another machine never lends its agents' status to this one.\n\n```sh\nherdr-team tasks --json\n```",
     "0041": "Document the project binding, the supported local runtimes and where to find the daemon log. Waiting for the install instructions to be finalized.",
@@ -101,14 +101,10 @@ export function sample() {
   const terminals = [terminal("dev", "0045", "working"), terminal("test", "0042", "blocked"), terminal("doc", "0041", "idle")];
   for (const id of ["0045", "0041"]) {
     const task = tasks.find(task => task.id === id);
-    task.meta = { ...task.meta, delivery: { id: `sample-${id}`, role: task.role, state: "claimed", runtime: "desktop", space: binding.space } };
+    task.meta = { ...task.meta, delivery: { id: `sample-${id}`, role: task.role, state: "running", runtime: "desktop", space: binding.space } };
   }
   const inbox = {
     active: [
-      { id: "0045", delivery: "sample-0045", subject: tasks.find(task => task.id === "0045").title,
-        sender: "Project dispatch", recipient: "dev", read: false, body: bodies["0045"].split("\n## History")[0] },
-      { id: "0049", delivery: "sample-0049", subject: tasks.find(task => task.id === "0049").title,
-        sender: "test", recipient: "dev", read: true, body: bodies["0049"] },
       { id: "sample-mail-1", source: "agentmail", recipient: "team@example.test", read: false,
         subject: "Reconnect test results", sender: "qa@example.test", received_at: "2026-01-10T07:18:00Z",
         body: "After reconnecting, the task list refreshes and the current selection returns. The delivery notice still needs a regression test." },
