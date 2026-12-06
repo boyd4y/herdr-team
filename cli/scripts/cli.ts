@@ -1709,7 +1709,7 @@ function runGroup(args: string[], usage: string, commands: Record<string, Comman
 async function main(argv: string[]): Promise<number> {
   const [command, ...args] = argv;
   if (command === "help" && args.length) return main([...args, "--help"]);
-  const rest = args.length || command === "down" ? [...args] : ["--help"];
+  const rest = args.length || command === "up" || command === "down" ? [...args] : ["--help"];
   if (rest[0] === "help") rest[0] = "--help";
   if (command === undefined || command === "-h" || command === "--help" || command === "help") {
     process.stdout.write(USAGE);

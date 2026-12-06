@@ -9,7 +9,7 @@ test("bare command groups show help without changing project state", () => {
   const home = join(cwd, "state");
   try {
     for (const command of ["project", "team", "task", "issue", "iteration", "feature", "role", "agents", "inbox", "space", "daemon",
-      "agentmail", "init", "validate", "up", "status", "add", "edit", "tasks", "backlog", "dispatch", "claim", "handoff", "merge", "clean"]) {
+      "agentmail", "init", "validate", "status", "add", "edit", "tasks", "backlog", "dispatch", "claim", "handoff", "merge", "clean"]) {
       const result = Bun.spawnSync([process.execPath, join(import.meta.dir, "../scripts/cli.ts"), command], { cwd, env: { ...process.env, HERDR_TEAM_HOME: home } });
       expect(result.exitCode).toBe(0);
       expect(result.stdout.toString()).toContain(`Usage: herdr-team ${command}`);
@@ -20,19 +20,21 @@ test("bare command groups show help without changing project state", () => {
   } finally { rmSync(cwd, { recursive: true, force: true }); }
 });
 
-test("bare down resolves the project just like team down", () => {
-  const cwd = mkdtempSync(join(tmpdir(), "herdr-cli-down-"));
+test("bare up and down resolve the project just like team up and team down", () => {
+  const cwd = mkdtempSync(join(tmpdir(), "herdr-cli-up-down-"));
   const env = { ...process.env, HERDR_TEAM_HOME: join(cwd, ".state") };
   const run = (...args: string[]) =>
     Bun.spawnSync([process.execPath, join(import.meta.dir, "../scripts/cli.ts"), ...args], { cwd, env });
   try {
-    const canonical = run("team", "down");
-    expect(canonical.exitCode).not.toBe(0);
-    const alias = run("down");
-    expect(alias.exitCode).toBe(canonical.exitCode);
-    expect(alias.stderr.toString().split("\n")[0]).toBe(canonical.stderr.toString().split("\n")[0]);
-    expect(alias.stdout.toString()).toBe("");
-    expect(run("down", "--help").stdout.toString()).toContain("Usage: herdr-team down");
+    for (const verb of ["up", "down"] as const) {
+      const canonical = run("team", verb);
+      expect(canonical.exitCode).not.toBe(0);
+      const alias = run(verb);
+      expect(alias.exitCode).toBe(canonical.exitCode);
+      expect(alias.stderr.toString().split("\n")[0]).toBe(canonical.stderr.toString().split("\n")[0]);
+      expect(alias.stdout.toString()).toBe("");
+      expect(run(verb, "--help").stdout.toString()).toContain(`Usage: herdr-team ${verb}`);
+    }
   } finally { rmSync(cwd, { recursive: true, force: true }); }
 });
 
