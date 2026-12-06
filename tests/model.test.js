@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { childPath, pathKey, teamArgv } from "../desktop/mods/herdr-team/platform.js";
 import { teamArgv as agentsArgv } from "../desktop/mods/herdr-team-agents/platform.js";
 import { boardColumns, consoleBinding, filterInbox, flowNodes, groupIssues, groupTasks, iterationGroups, iterationOptions, listFilters, listTasks,
-  requirementsForIteration, roleRows, sameTeam, scopedTerminals, serviceSpace, sortTasks, taskAssignee, taskDeliveryNotice, taskDocument, taskFolder, taskReviewPhase, tasksForIteration, tasksWithIterations, teamSpace, waitingOn } from "../desktop/mods/herdr-team/model.js";
+  QUIET_THRESHOLD_MS, requirementsForIteration, roleRows, sameTeam, scopedTerminals, serviceSpace, sortTasks, taskAssignee, taskDeliveryNotice, taskDocument, taskFolder, taskQuietHint, taskReviewPhase, tasksForIteration, tasksWithIterations, teamSpace, waitingOn } from "../desktop/mods/herdr-team/model.js";
 
 test("Service panels use the window's machine and only open local team and feature scopes", () => {
   const record = { root: "/project", space: "main", machine: null };
@@ -316,6 +316,61 @@ test("resident lead terminal matches multiple concurrent review tasks without a 
   const taskB = { id: "0058", role: "lead", status: "review", handoff: [], meta: { delivery: { id: "d2", role: "lead", state: "running", runtime: "desktop", space: "main", terminal: "t-lead" } } };
   assert.equal(flowNodes(taskA, roles)[0].status, "working");
   assert.equal(flowNodes(taskB, roles)[0].status, "working");
+});
+
+test("taskQuietHint reports read-only quiet duration only for long-working live terminals", () => {
+  const now = Date.parse("2026-12-06T12:00:00Z");
+  const makeTerminal = (status, statusMs) => ({
+    address: "t-dev",
+    status,
+    status_ms: statusMs,
+    program: { agent: true },
+    labels: { "team.role": "dev", "team.session": "task", "team.task": "0042", "team.delivery": "d1", "team.runtime": "desktop", "herdr.space": "main" },
+  });
+  const baseTask = (sentAt, overrides = {}) => ({
+    id: "0042",
+    role: "dev",
+    status: "doing",
+    handoff: ["lead"],
+    meta: { delivery: { id: "d1", role: "dev", state: "running", runtime: "desktop", space: "main", terminal: "t-dev", sent_at: sentAt } },
+    ...overrides,
+  });
+  const rolesFor = (term) => roleRows([{ name: "dev", kind: "codex" }], [term]);
+
+  // Below threshold (10m) -> null
+  const recent = now - 10 * 60_000;
+  assert.equal(taskQuietHint(baseTask(new Date(recent).toISOString()), rolesFor(makeTerminal("working", recent)), now), null);
+
+  // At/above 15m -> Quiet 18m
+  const quiet18 = now - 18 * 60_000;
+  const hint18 = taskQuietHint(baseTask(new Date(quiet18 - 60_000).toISOString()), rolesFor(makeTerminal("working", quiet18)), now);
+  assert.equal(hint18?.label, "Quiet 18m");
+  assert.match(hint18?.detail ?? "", /18m/);
+
+  // Uses Math.max(status_ms, sent_at) so a freshly sent delivery does not inherit an older status_ms
+  assert.equal(taskQuietHint(baseTask(new Date(now - 5 * 60_000).toISOString()), rolesFor(makeTerminal("working", now - 40 * 60_000)), now), null);
+
+  // Hours and days formatting
+  const quiet2h = now - 2 * 60 * 60_000;
+  assert.equal(taskQuietHint(baseTask(new Date(quiet2h).toISOString()), rolesFor(makeTerminal("working", quiet2h)), now)?.label, "Quiet 2h");
+  const quiet2d = now - 48 * 60 * 60_000;
+  assert.equal(taskQuietHint(baseTask(new Date(quiet2d).toISOString()), rolesFor(makeTerminal("working", quiet2d)), now)?.label, "Quiet 2d");
+
+  // Falls back to sent_at when status_ms is missing
+  assert.equal(taskQuietHint(baseTask(new Date(quiet18).toISOString()), rolesFor(makeTerminal("working", undefined)), now)?.label, "Quiet 18m");
+
+  // Suppressed for non-working, done, blocked, queued, failed, or integration-queued tasks
+  assert.equal(taskQuietHint(baseTask(new Date(quiet18).toISOString()), rolesFor(makeTerminal("blocked", quiet18)), now), null);
+  assert.equal(taskQuietHint(baseTask(new Date(quiet18).toISOString()), rolesFor(makeTerminal("done", quiet18)), now), null);
+  assert.equal(taskQuietHint(baseTask(new Date(quiet18).toISOString(), { status: "blocked" }), rolesFor(makeTerminal("working", quiet18)), now), null);
+  assert.equal(taskQuietHint(baseTask(new Date(quiet18).toISOString(), { status: "done" }), rolesFor(makeTerminal("working", quiet18)), now), null);
+  assert.equal(taskQuietHint(baseTask(new Date(quiet18).toISOString(), {
+    meta: { delivery: { id: "d1", role: "dev", state: "failed", reason: "boom", runtime: "desktop", space: "main", terminal: "t-dev", sent_at: new Date(quiet18).toISOString() } },
+  }), rolesFor(makeTerminal("working", quiet18)), now), null);
+  assert.equal(taskQuietHint(baseTask(new Date(quiet18).toISOString(), {
+    meta: { delivery: { id: "d1", role: "dev", state: "running", runtime: "desktop", space: "main", terminal: "t-dev", sent_at: new Date(quiet18).toISOString() }, integration: { state: "queued" } },
+  }), rolesFor(makeTerminal("working", quiet18)), now), null);
+  assert.equal(QUIET_THRESHOLD_MS, 15 * 60 * 1000);
 });
 
 test("list sections and dependencies follow task records", () => {

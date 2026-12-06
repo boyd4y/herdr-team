@@ -43,20 +43,25 @@ function attachTaskTerminal(client: DesktopClient, terminal: DesktopTerminal, sp
 
 /** Called on reconciliation events, not from the completing agent's CLI process. */
 export function closeFinishedDesktopTaskAgents(project: Project, client: DesktopClient, binding: DesktopBinding): void {
-  withTeamLock(project, "queue", () => {
-    const fresh = loadProject(project.root);
-    const deliveries = confirmedFeatures(fresh);
-    const tasks = new Map(fresh.tasks.map(task => [task.id, task]));
-    if (tasks.size !== fresh.tasks.length) throw new DesktopError("Ambiguous task IDs");
-    if (!fresh.tasks.some(task => isTaskInactive(task))) return;
-    const activeTerminals = new Set<string>();
-    for (const task of fresh.tasks) {
-      if (isTaskInactive(task)) continue;
-      const delivery = deliveryFor(task);
-      if (delivery?.runtime === "desktop" && delivery.space === binding.space && delivery.terminal) {
-        activeTerminals.add(delivery.terminal);
+  withTeamLock(project, "dispatch", () => {
+    const snapshot = withTeamLock(project, "queue", () => {
+      const fresh = loadProject(project.root);
+      const deliveries = confirmedFeatures(fresh);
+      const tasks = new Map(fresh.tasks.map(task => [task.id, task]));
+      if (tasks.size !== fresh.tasks.length) throw new DesktopError("Ambiguous task IDs");
+      if (!fresh.tasks.some(task => isTaskInactive(task))) return null;
+      const activeTerminals = new Set<string>();
+      for (const task of fresh.tasks) {
+        if (isTaskInactive(task)) continue;
+        const delivery = deliveryFor(task);
+        if (delivery?.runtime === "desktop" && delivery.space === binding.space && delivery.terminal) {
+          activeTerminals.add(delivery.terminal);
+        }
       }
-    }
+      return { fresh, deliveries, tasks, activeTerminals };
+    });
+    if (!snapshot) return;
+    const { fresh, deliveries, tasks, activeTerminals } = snapshot;
     const spaces = new Map(desktopTaskSpaces(client, binding).map(space => [space.space, space]));
     const labels = { "team.project": binding.root, "team.owner_space": binding.space,
       "team.runtime": "desktop", "team.session": "task" };

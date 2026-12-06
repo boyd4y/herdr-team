@@ -2,7 +2,7 @@ import { View, div, image, svg } from "gpui-kit";
 import { Button, Link, Popover, TextView, h_flex, v_flex } from "gpui-base";
 import { checking, closeOverlay, exec, focused, knownAgents, layout, nextCommand, openOverlay, panes, props, run, settings, spaces, terminals, theme, watchFolder, window } from "herdr";
 import { boardColumns, consoleBinding, filterInbox, flowNodes, groupIssues, INBOX_FILTERS, issueStatusLabel, iterationGroups, iterationVersion, listFilters, listTasks,
-  roleRows, sameTeam, scopedTerminals, serviceSpace, sortTasks, taskAssignee, taskDeliveryNotice, taskDocument, taskFolder, taskReviewPhase, tasksForIteration, tasksWithIterations, teamSpace, waitingOn } from "./model.js";
+  roleRows, sameTeam, scopedTerminals, serviceSpace, sortTasks, taskAssignee, taskDeliveryNotice, taskDocument, taskFolder, taskQuietHint, taskReviewPhase, tasksForIteration, tasksWithIterations, teamSpace, waitingOn } from "./model.js";
 import { sample } from "./sample.js";
 import { absolutePath, childPath, pathKey, teamArgv } from "./platform.js";
 
@@ -1018,6 +1018,10 @@ export default class TeamConsole extends View {
                   .child(`${notice.label}: ${notice.reason}`))
                 .when(canEditTask && notice.retryable, row => row.child(actionButton("task-retry", "Retry", cx => this.retryTask(task, cx), false, action?.busy)));
             })
+            .when(Boolean(taskQuietHint(task, roles)), el => {
+              const quiet = taskQuietHint(task, roles);
+              return div().text_size(11.5).text_color(t.muted).child(`${quiet.label} · ${quiet.detail}`);
+            })
             .when(canEditTask && !deliveryNotice(task) && folder === "current" && task.status === "blocked", el =>
               h_flex().gap(8).items_center().child(actionButton("task-retry", "Retry", cx => this.retryTask(task, cx), false, action?.busy)))
             .when(Boolean(task.dependsOn?.length), el => el.child(div().text_size(11).text_color(t.dim)
@@ -1046,11 +1050,12 @@ export default class TeamConsole extends View {
       const owner = taskAssignee(task, roles, this.agentPrograms);
       const report = taskReport(task);
       const notice = deliveryNotice(task);
+      const quiet = taskQuietHint(task, roles);
       const needsInput = report === "needs input";
       const notHandedOff = report === "awaiting handoff" && task.status === "doing";
       owner.name = visibleRole(owner.name);
       return v_flex().id(`task-${task.id}`).px(6).py(7).gap(4).rounded(6).min_w(0)
-        .tooltip([`#${task.id} · ${task.title}`, taskDisplayLabel(task), notice?.reason, task.iteration, needsInput && "Needs input", notHandedOff && "Done · Not handed off", assigneeTooltip(owner)].filter(Boolean).join("\n"))
+        .tooltip([`#${task.id} · ${task.title}`, taskDisplayLabel(task), notice?.reason, quiet?.detail, task.iteration, needsInput && "Needs input", notHandedOff && "Done · Not handed off", assigneeTooltip(owner)].filter(Boolean).join("\n"))
         .hover(s => s.bg(t.hover))
         .on_click((_e, cx) => this.select(task.id, cx))
         .child(h_flex().gap(8).items_center().min_w(0)
@@ -1063,6 +1068,7 @@ export default class TeamConsole extends View {
           .child(assignee(owner))
           .when(needsInput, el => el.child(div().flex_none().text_color(inputColor).child("Needs input")))
           .when(notHandedOff, el => el.child(div().flex_none().text_color(inputColor).child("Not handed off")))
+          .when(Boolean(quiet) && !needsInput && !notHandedOff, el => el.child(div().flex_none().text_color(t.muted).child(quiet.label)))
           .child(div().flex_none().text_color(taskDisplayColor(task)).child(taskDisplayLabel(task))))
         .when(Boolean(notice?.reason), el => el.child(div().pl(22).min_w(0).truncate().text_size(10.5)
           .text_color(notice.state === "failed" ? t.blocked : t.muted).child(notice.reason)));
@@ -1092,17 +1098,18 @@ export default class TeamConsole extends View {
     const card = task => {
       const next = visibleRole(task.handoff?.[0]);
       const notice = deliveryNotice(task);
+      const quiet = taskQuietHint(task, roles);
       const report = taskReport(task);
       const needsInput = report === "needs input";
       const notHandedOff = report === "awaiting handoff" && task.status === "doing";
       const phase = notice ? `${notice.label}: ${notice.reason}` : taskReviewPhase(task);
-      const note = needsInput ? "Needs input" : notHandedOff ? "Done · Not handed off" : phase ?? (routeNote(task) || (next ? `Next: ${next}` : ""));
+      const note = needsInput ? "Needs input" : notHandedOff ? "Done · Not handed off" : phase ?? (quiet?.label || routeNote(task) || (next ? `Next: ${next}` : ""));
       const owner = taskAssignee(task, roles, this.agentPrograms);
       owner.name = visibleRole(owner.name);
       return v_flex().id(`card-${task.id}`).min_w(0).p(8).gap(6).rounded(6).bg(t.background).border(1)
         .border_color(t.border).hover(s => s.bg(t.hover).border_color(t.input))
         .tooltip([`#${task.id} · ${task.title}`, [taskDisplayLabel(task), task.priority].filter(Boolean).join(" · "),
-          assigneeTooltip(owner), task.iteration, note].filter(Boolean).join("\n"))
+          assigneeTooltip(owner), task.iteration, note, quiet?.detail].filter(Boolean).join("\n"))
         .on_click((_e, cx) => this.select(task.id, cx))
         .child(div().text_size(12).font_semibold().line_height(1.35).text_color(t.foreground).child(task.title))
         .child(h_flex().gap(5).items_center().min_w(0).child(assignee(owner, true))

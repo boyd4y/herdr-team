@@ -280,3 +280,30 @@ test("concurrent claim processes commit a single acknowledgement", async () => {
     expect(deliveryFor(f.task())!.state).toBe("running");
   } finally { f.cleanup(); }
 });
+
+test("pumpQueue releases queue.lock during runtime submission so concurrent task operations do not block", () => fixture((f) => {
+  enqueueTask(f.load(), "0001");
+  let concurrentRan = false;
+  const originalPrompt = f.herdr.agentPrompt;
+  f.herdr.agentPrompt = (pane, prompt) => {
+    // Runs synchronously inside submit(); would deadlock for 45s if queue.lock were held across RPC.
+    enqueueTask(f.load(), "0002");
+    concurrentRan = true;
+    originalPrompt(pane, prompt);
+  };
+  expect(pumpQueue(f.load(), f.herdr)).toMatchObject([{ id: "0001", state: "running" }]);
+  expect(concurrentRan).toBe(true);
+  expect(deliveryFor(f.task("0001"))?.state).toBe("running");
+  expect(deliveryFor(f.task("0002"))?.state).toBe("queued");
+}));
+
+test("failed submission does not clobber a concurrent blocked transition made while queue.lock was released", () => fixture((f) => {
+  enqueueTask(f.load(), "0001");
+  f.herdr.agentPrompt = () => {
+    editTask(f.load(), "0001", { status: "blocked" }, true);
+    throw new Error("transport timeout");
+  };
+  expect(pumpQueue(f.load(), f.herdr)).toMatchObject([{ id: "0001", state: "failed" }]);
+  expect(f.task("0001").status).toBe("blocked");
+  expect(deliveryFor(f.task("0001"))).toBeUndefined();
+}));

@@ -198,6 +198,43 @@ function reportedStatus(instances) {
   return instances.map(terminalStatus).filter(value => rank[value]).sort((a, b) => rank[b] - rank[a])[0] ?? "unknown";
 }
 
+export const QUIET_THRESHOLD_MS = 15 * 60 * 1000;
+
+function formatQuietDuration(elapsedMs) {
+  const minutes = Math.floor(elapsedMs / 60_000);
+  if (minutes < 60) return `${minutes}m`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `${hours}h`;
+  return `${Math.floor(hours / 24)}d`;
+}
+
+/** Read-only observability hint for a working terminal with no status change beyond threshold. */
+export function taskQuietHint(task, roles, nowMs = Date.now(), thresholdMs = QUIET_THRESHOLD_MS) {
+  if (!task || taskFolder(task) !== "current" || task.status === "done" || task.status === "blocked") return null;
+  if (taskDeliveryNotice(task)) return null;
+  const delivery = task.meta?.integration ? null : sentDelivery(task);
+  if (!delivery || delivery.state !== "running") return null;
+  const role = roles?.find(item => item.name === task.role);
+  const terminal = taskTerminal(task, role, delivery);
+  if (!terminal || terminalStatus(terminal) !== "working") return null;
+  const statusMs = typeof terminal.status_ms === "number" && Number.isFinite(terminal.status_ms) ? terminal.status_ms : NaN;
+  const sentMs = typeof delivery.sent_at === "string" ? Date.parse(delivery.sent_at) : NaN;
+  const sinceMs = Number.isFinite(statusMs) && Number.isFinite(sentMs)
+    ? Math.max(statusMs, sentMs)
+    : Number.isFinite(statusMs) ? statusMs : sentMs;
+  if (!Number.isFinite(sinceMs)) return null;
+  const elapsedMs = nowMs - sinceMs;
+  if (elapsedMs < thresholdMs) return null;
+  const duration = formatQuietDuration(elapsedMs);
+  return {
+    duration,
+    elapsedMs,
+    sinceMs,
+    label: `Quiet ${duration}`,
+    detail: `No status change for ${duration} while working; inspect terminal if stuck.`,
+  };
+}
+
 /** Show recorded current/remaining assignees; never invent previous approvals. */
 export function flowNodes(task, roles) {
   if (!task) return [];
