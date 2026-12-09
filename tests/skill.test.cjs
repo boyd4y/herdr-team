@@ -84,6 +84,7 @@ test('installed skill and relative references survive checkout move and removal'
  const f=fixture(t),checkout=path.join(f.dir,'checkout');fs.cpSync(root,checkout,{recursive:true,filter:file=>!['tests','node_modules','.git','.herdr'].includes(path.basename(file))});
  f.ok([],{},checkout);fs.renameSync(checkout,path.join(f.dir,'moved'));f.ok([],{},path.join(f.dir,'moved'));fs.rmSync(path.join(f.dir,'moved'),{recursive:true});
  const text=fs.readFileSync(path.join(f.destination,'SKILL.md'),'utf8');for(const [,link]of text.matchAll(/\]\((references\/[^)]+)\)/g))assert(fs.existsSync(path.join(f.destination,link.split("#")[0])));assert(!text.includes(checkout));
+ assert(text.includes('HC_TERMINAL_ID') && text.includes('HERDR_ENV=1'));
 });
 test('concurrent actions wait for the lock and failures release it',async(t)=>{
  const f=fixture(t);fs.mkdirSync(f.env.HERDR_PLUGIN_STATE_DIR,{recursive:true});const lock=path.join(f.env.HERDR_PLUGIN_STATE_DIR,'skill.lock');fs.writeFileSync(lock,'busy');

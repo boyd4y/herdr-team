@@ -1,9 +1,19 @@
 ---
 name: herdr-team
-description: 用项目根 TEAM.md 的团队约定、agents.json 的 agent 预设及 .herdr/ 的角色卡、任务卡驱动 Herdr agent 团队。适用于初始化团队、维护需求与缺陷、按角色和依赖派活、通过任务卡交接，以及复盘本地开发工作。
+description: 仅在 Herdr 托管终端环境中激活（需存在非空 HC_TERMINAL_ID 或 HERDR_ENV=1）；不在 Herdr 环境中时不要激活，也不要仅因需要分工、派活或复盘就加载。用项目根 TEAM.md 的团队约定、agents.json 的 agent 预设及 .herdr/ 的角色卡、任务卡驱动 Herdr agent 团队。适用于初始化团队、维护需求与缺陷、按角色和依赖派活、通过任务卡交接，以及复盘本地开发工作。
 ---
 
 # Herdr Team
+
+## 前置环境检查
+
+执行任何团队操作前，先确认当前会话处于 Herdr 托管终端环境中（Herdr Desktop/Core 会注入 `HC_TERMINAL_ID`，旧版 Herdr TUI 会注入 `HERDR_ENV=1`）：
+
+```bash
+test -n "${HC_TERMINAL_ID:-}" || test "${HERDR_ENV:-}" = 1
+```
+
+检查不通过时，说明当前不在 Herdr 环境中并立即停止使用本 Skill：不要继续加载 `references/`、读写 `TEAM.md` / `.herdr/`，也不要尝试从外部控制 Herdr 或调用 `herdr-team`。
 
 项目根 `TEAM.md` 保存角色的中文工作步骤，`agents.json` 保存可共享的 agent 预设；`.herdr/` 保存本地角色、任务与运行状态，Herdr 承载会话。
 通过统一的 `herdr-team` CLI 执行团队操作；运行环境识别、项目与会话绑定由 CLI 负责。CLI 无法确认归属或不支持当前操作时，保留现场并处理其返回的问题，不自行切换运行后端或绕过 CLI。

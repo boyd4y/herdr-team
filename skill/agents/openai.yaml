@@ -1,6 +1,6 @@
 ---
 interface:
   display_name: "Herdr Agent 团队"
-  short_description: "用 TEAM.md 的角色步骤与 .herdr/ 的角色卡、任务卡，在 Herdr 中按角色拉起 agent 并派活交接"
+  short_description: "仅在 Herdr 托管终端环境（HC_TERMINAL_ID 或 HERDR_ENV=1）中启用；用 TEAM.md 与 .herdr/ 驱动 Herdr agent 团队派活交接"
   default_prompt: "Use $herdr-team for the current task and reuse team guidance already in this conversation."
 ---
