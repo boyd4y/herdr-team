@@ -184,15 +184,32 @@ test("concurrent binding conflict stops before any resident launch", () => {
   } finally { f.cleanup(); }
 });
 
-test("Desktop resident launch passes --prompt-interactive and --model for agy roles", () => {
+test("Desktop resident launch passes --settings trustedWorkspaces, --prompt-interactive and --model for agy roles", () => {
   const f = fixture();
   try {
     writeRole(f.root, "lead", { kind: "agy", model: "gemini-3.5-pro", args: ["--mode", "accept-edits"] });
     const started = desktopUp(loadProject(f.root), f.client, { space: "space-one" });
     expect(started.roles.find(role => role.role === "lead")?.action).toBe("started");
     const argv = f.terminals[0]!.argv;
-    expect(argv.slice(0, 6)).toEqual(["/bin/agy", "--mode", "accept-edits", "--model", "gemini-3.5-pro", "--prompt-interactive"]);
-    expect(argv[6]).toContain("Role: lead");
+    expect(argv[0]).toBe("/bin/agy");
+    expect(argv[1]).toBe("--settings");
+    const settings = JSON.parse(argv[2]!);
+    expect(settings.trustedWorkspaces).toContain(started.binding.root);
+    expect(argv.slice(3, 8)).toEqual(["--mode", "accept-edits", "--model", "gemini-3.5-pro", "--prompt-interactive"]);
+    expect(argv[8]).toContain("Role: lead");
     expect(desktopUp(loadProject(f.root), f.client).roles.find(role => role.role === "lead")?.action).toBe("reused");
+  } finally { f.cleanup(); }
+});
+
+test("Desktop agy launch merges trustedWorkspaces into existing inline --settings", () => {
+  const f = fixture();
+  try {
+    writeRole(f.root, "lead", { kind: "agy", args: ["--settings", "{\"agentMode\":\"auto\"}"] });
+    const started = desktopUp(loadProject(f.root), f.client, { space: "space-one" });
+    const argv = f.terminals[0]!.argv;
+    expect(argv.filter(arg => arg === "--settings")).toHaveLength(1);
+    const settings = JSON.parse(argv[argv.indexOf("--settings") + 1]!);
+    expect(settings.agentMode).toBe("auto");
+    expect(settings.trustedWorkspaces).toContain(started.binding.root);
   } finally { f.cleanup(); }
 });

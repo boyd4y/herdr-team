@@ -304,13 +304,41 @@ export function desktopPromptArgv(role: Pick<RoleCard, "kind">, prompt: string):
 }
 
 export function desktopLaunchArgv(role: RoleCard, argv: string[], checkout: string, cwd: string): string[] {
-  if (role.kind !== "codex" || process.platform === "win32" && role.env?.HERDR_SMOKE_MANIFEST) return argv;
+  if (process.platform === "win32" && role.env?.HERDR_SMOKE_MANIFEST) return argv;
+  if (role.kind !== "codex" && role.kind !== "agy") return argv;
   const root = realpathSync(checkout), directory = realpathSync(cwd);
   const offset = relative(root, directory);
   if (outsideRoot(offset)) return argv;
-  // Codex treats dots in -c keys as nesting, so pass paths as keys in a TOML table.
-  const projects = [...new Set([root, directory])].map(path => `${JSON.stringify(path)}={trust_level="trusted"}`);
-  return [argv[0]!, "-c", `projects={${projects.join(",")}}`, ...argv.slice(1)];
+  if (role.kind === "codex") {
+    // Codex treats dots in -c keys as nesting, so pass paths as keys in a TOML table.
+    const projects = [...new Set([root, directory])].map(path => `${JSON.stringify(path)}={trust_level="trusted"}`);
+    return [argv[0]!, "-c", `projects={${projects.join(",")}}`, ...argv.slice(1)];
+  }
+  // Antigravity CLI trusts folders per-session via --settings without mutating global settings.json.
+  const trusted = [...new Set([root, directory, resolve(checkout), resolve(cwd)])];
+  const rest = argv.slice(1);
+  const flagIndex = rest.findIndex(arg => arg === "--settings" || arg.startsWith("--settings="));
+  if (flagIndex < 0) {
+    return [argv[0]!, "--settings", JSON.stringify({ trustedWorkspaces: trusted }), ...rest];
+  }
+  const flag = rest[flagIndex]!;
+  const raw = flag.startsWith("--settings=") ? flag.slice("--settings=".length) : rest[flagIndex + 1];
+  if (raw && raw.trim().startsWith("{")) {
+    try {
+      const parsed = JSON.parse(raw) as Record<string, unknown>;
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        const existing = Array.isArray(parsed.trustedWorkspaces)
+          ? parsed.trustedWorkspaces.filter((item): item is string => typeof item === "string")
+          : [];
+        const merged = JSON.stringify({ ...parsed, trustedWorkspaces: [...new Set([...existing, ...trusted])] });
+        const next = [...rest];
+        if (flag.startsWith("--settings=")) next[flagIndex] = `--settings=${merged}`;
+        else next[flagIndex + 1] = merged;
+        return [argv[0]!, ...next];
+      }
+    } catch { /* Preserve user-supplied --settings if not inline JSON. */ }
+  }
+  return argv;
 }
 
 interface DesktopAgentAddress { role: string; terminal: string }
