@@ -48,6 +48,7 @@ function responseCommand(row: PresetRow, args: string[], answer: string): string
     return [...command, "exec", ...exec, "--ephemeral", "--skip-git-repo-check", "--color", "never", "--output-last-message", answer, prompt];
   }
   if (row.kind === "claude") return ["--print", prompt, ...args, "--output-format", "text", "--no-session-persistence", "--tools", ""];
+  if (row.kind === "agy") return [...args, "--print", prompt, "--output-format", "text", "--disable-slash-commands"];
   if (row.kind === "grok") return [...args, "--single", prompt, "--output-format", "plain", "--max-turns", "1", "--tools", ""];
   if (row.kind === "kimi") return [...args, "--prompt", prompt, "--output-format", "text"];
   if (row.kind === "qoder") return [...args, "--print", prompt, "--output-format", "text", "--no-session-persistence", "--tools", ""];

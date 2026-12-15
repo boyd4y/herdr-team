@@ -9,7 +9,7 @@ import { loadProject } from "../team/project.ts";
 import { findTask } from "../tasks/cards.ts";
 import { git, integrationFor } from "../tasks/verification.ts";
 import { inspectDesktopCheckout } from "./desktop-worktrees.ts";
-import { DesktopError, desktopAgentProgram, desktopTaskSpaces, forgetDesktopTaskSpace, registeredDesktopBinding,
+import { DesktopError, desktopAgentProgram, desktopAppMatches, desktopTaskSpaces, forgetDesktopTaskSpace, registeredDesktopBinding,
   type DesktopBinding, type DesktopClient, type DesktopTerminal } from "./desktop.ts";
 import { runtimePath, withTeamLock } from "./state.ts";
 import { desktopServiceCleanup } from "./desktop-services.ts";
@@ -23,8 +23,8 @@ function within(root: string, path: string | null | undefined): boolean {
 
 function settledAgent(terminal: DesktopTerminal): boolean {
   const program = desktopAgentProgram(terminal);
-  return program !== undefined && terminal.status?.app === program &&
-    (terminal.status.state === "idle" || terminal.status.state === "done") &&
+  return desktopAppMatches(program, terminal.status?.app) &&
+    (terminal.status?.state === "idle" || terminal.status?.state === "done") &&
     Boolean(terminal.pid && terminal.foreground?.pid === terminal.pid);
 }
 

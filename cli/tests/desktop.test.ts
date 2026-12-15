@@ -1,15 +1,20 @@
 import { describe, expect, test } from "bun:test";
 import { existsSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { desktopAgentProgram, desktopUp, bindDesktop, projectDesktopBinding, registeredDesktopBinding, showDesktopBinding, unbindDesktop, type DesktopClient, type DesktopTerminal } from "../scripts/lib/runtime/desktop.ts";
+import { desktopAgentProgram, desktopAppMatches, desktopUp, bindDesktop, projectDesktopBinding, registeredDesktopBinding, showDesktopBinding, unbindDesktop, type DesktopClient, type DesktopTerminal } from "../scripts/lib/runtime/desktop.ts";
 import { callerSpace, managedContext } from "../scripts/lib/runtime/context.ts";
 import { loadProject } from "../scripts/lib/team/project.ts";
 import { makeProject, writeRole } from "./helpers.ts";
 
-test("the Desktop adapter recognizes Grok lifecycle operations for labeled demo sessions", () => {
-  const terminal: DesktopTerminal = { address: "t1", state: "live", argv: ["/demo/mock-bin/grok"], cwd: "/demo", labels: {} };
-  expect(desktopAgentProgram(terminal)).toBeUndefined();
-  expect(desktopAgentProgram({ ...terminal, labels: { "team.mock": "1" } })).toBe("grok");
+test("the Desktop adapter recognizes Claude, Codex, Antigravity (agy), and Grok programs and status apps", () => {
+  expect(desktopAgentProgram({ address: "t1", state: "live", argv: ["/usr/local/bin/agy"], cwd: "/demo", labels: {} })).toBe("agy");
+  expect(desktopAgentProgram({ address: "t2", state: "live", argv: ["/usr/local/bin/grok"], cwd: "/demo", labels: {} })).toBe("grok");
+  expect(desktopAgentProgram({ address: "t3", state: "live", argv: ["/bin/zsh"], cwd: "/demo", labels: {} })).toBeUndefined();
+  expect(desktopAppMatches("agy", "antigravity")).toBe(true);
+  expect(desktopAppMatches("agy", "agy")).toBe(true);
+  expect(desktopAppMatches("claude", "claude-code")).toBe(true);
+  expect(desktopAppMatches("grok", "grok")).toBe(true);
+  expect(desktopAppMatches("agy", "codex")).toBe(false);
 });
 
 function fixture() {
@@ -176,5 +181,18 @@ test("concurrent binding conflict stops before any resident launch", () => {
     f.client.rpc = (method, params) => { if (method === "doc.set") throw new Error("conflict"); return rpc(method, params); };
     expect(() => desktopUp(loadProject(f.root), f.client, { space: "space-one" })).toThrow("conflict");
     expect(f.terminals).toEqual([]);
+  } finally { f.cleanup(); }
+});
+
+test("Desktop resident launch passes --prompt-interactive and --model for agy roles", () => {
+  const f = fixture();
+  try {
+    writeRole(f.root, "lead", { kind: "agy", model: "gemini-3.5-pro", args: ["--mode", "accept-edits"] });
+    const started = desktopUp(loadProject(f.root), f.client, { space: "space-one" });
+    expect(started.roles.find(role => role.role === "lead")?.action).toBe("started");
+    const argv = f.terminals[0]!.argv;
+    expect(argv.slice(0, 6)).toEqual(["/bin/agy", "--mode", "accept-edits", "--model", "gemini-3.5-pro", "--prompt-interactive"]);
+    expect(argv[6]).toContain("Role: lead");
+    expect(desktopUp(loadProject(f.root), f.client).roles.find(role => role.role === "lead")?.action).toBe("reused");
   } finally { f.cleanup(); }
 });

@@ -76,7 +76,7 @@ function expandPreset(kind: string, preset: AgentPreset) {
   const model = preset.model ?? "default";
   if (model !== "default") {
     if (kind === "codex") args.push("-m", model);
-    else if (kind === "claude" || kind === "qoder") args.push("--model", model);
+    else if (kind === "claude" || kind === "qoder" || kind === "agy" || kind === "grok") args.push("--model", model);
     else throw new Error(`Named model selection is not supported for harness ${kind}`);
   }
   if (kind === "codex") {
@@ -89,7 +89,15 @@ function expandPreset(kind: string, preset: AgentPreset) {
     if (preset.reasoning_effort) args.push("--effort", preset.reasoning_effort);
     if (preset.permission_mode) args.push("--permission-mode", preset.permission_mode);
   }
-  if (kind === "grok" && preset.trust) args.push("--trust");
+  if (kind === "agy") {
+    if (preset.reasoning_effort) args.push("--effort", preset.reasoning_effort);
+    if (preset.permission_mode) args.push("--mode", preset.permission_mode);
+  }
+  if (kind === "grok") {
+    if (preset.trust) args.push("--trust");
+    if (preset.reasoning_effort) args.push("--reasoning-effort", preset.reasoning_effort);
+    if (preset.permission_mode) args.push("--permission-mode", preset.permission_mode);
+  }
   return { model, args, env: preset.env };
 }
 

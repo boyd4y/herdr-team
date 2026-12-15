@@ -42,7 +42,16 @@ export function desktopAgentProgram(terminal: DesktopTerminal, platform = proces
   if (platform === "win32" && terminal.labels["team.mock"] === "1") return windowsMockProgram(terminal.argv);
   const executable = terminal.argv[0] ?? "";
   const program = platform === "win32" ? win32.basename(executable).toLowerCase().replace(/\.exe$/, "") : basename(executable);
-  if (program === "claude" || program === "codex" || program === "grok" && terminal.labels["team.mock"] === "1") return program;
+  if (program === "claude" || program === "codex" || program === "agy" || program === "grok") return program;
+}
+
+/** Matches a launched CLI program name against Herdr Core's reported OSC 7501 status.app. */
+export function desktopAppMatches(program: string | undefined, app: string | undefined): boolean {
+  if (!program || !app) return false;
+  if (app === program) return true;
+  if (program === "agy" && (app === "antigravity" || app === "antigravity_cli")) return true;
+  if (program === "claude" && app === "claude-code") return true;
+  return false;
 }
 
 export function desktopProgramMatches(terminal: DesktopTerminal, argv: string[], platform = process.platform): boolean {
@@ -99,15 +108,15 @@ export function realDesktop(): DesktopClient {
     },
     executable(kind, env) {
       const mockManifest = env?.HERDR_SMOKE_MANIFEST;
-      const command = kind === "claude" || kind === "codex" || kind === "grok" && mockManifest ? kind : null;
+      const command = kind === "claude" || kind === "codex" || kind === "agy" || kind === "grok" ? kind : null;
       if (!command) throw new DesktopError(`Desktop resident launch is not implemented for ${kind}`);
       const PATH = env?.PATH ?? process.env["PATH"];
-      const nativeWindows = process.platform === "win32" && command !== "grok";
+      const nativeWindows = process.platform === "win32" && (command === "claude" || command === "codex");
       const path = nativeWindows ? windowsAgentExecutable(command, PATH) : Bun.which(command, { PATH });
       if (!path) throw new DesktopError(nativeWindows
         ? `Cannot find the native Windows ${command}.exe. Install the official ${command} CLI and place it on PATH.`
         : `${command} is not on PATH`);
-      if (kind === "grok" && path !== join(dirname(mockManifest!), "mock-bin", "grok")) {
+      if (kind === "grok" && mockManifest && path !== join(dirname(mockManifest), "mock-bin", "grok")) {
         throw new DesktopError("The Grok demo launcher must be in the project's mock-bin");
       }
       return path;
@@ -280,10 +289,18 @@ export function roleArgv(role: RoleCard, client: DesktopClient) {
     if (args.includes("--daemon")) throw new DesktopError(`Role ${role.name}: Desktop Codex must use --no-daemon`);
     if (!args.includes("--no-daemon")) args.push("--no-daemon");
     if (role.model && role.model !== "default" && !args.includes("-m") && !args.includes("--model")) args.push("-m", role.model);
-  } else if (role.kind === "claude" && role.model && role.model !== "default" && !args.includes("--model")) args.push("--model", role.model);
+  } else if ((role.kind === "claude" || role.kind === "agy" || role.kind === "grok") &&
+      role.model && role.model !== "default" && !args.includes("-m") && !args.includes("--model")) {
+    args.push("--model", role.model);
+  }
   const command = process.platform === "win32" && role.env?.HERDR_SMOKE_MANIFEST
     ? windowsMockArgv(role.kind) : [client.executable(role.kind, role.env)];
   return [...command, ...args];
+}
+
+/** Appends the initial interactive prompt using each harness's native CLI syntax. */
+export function desktopPromptArgv(role: Pick<RoleCard, "kind">, prompt: string): string[] {
+  return role.kind === "agy" ? ["--prompt-interactive", prompt] : [prompt];
 }
 
 export function desktopLaunchArgv(role: RoleCard, argv: string[], checkout: string, cwd: string): string[] {
@@ -420,7 +437,7 @@ export function desktopUp(project: Project, client: DesktopClient, options: { sp
       try {
         if (existing) releaseResidentShell(client, binding, role.name, existing);
         const terminal = client.rpc<Terminal>("terminal.run", {
-          argv: [...desktopLaunchArgv(role, argv, binding.root, cwd), prompt], cwd,
+          argv: [...desktopLaunchArgv(role, argv, binding.root, cwd), ...desktopPromptArgv(role, prompt)], cwd,
           env: desktopLaunchEnv(options.proxyEnv ?? {}, role.env), name,
           no_parent: true, outlive_parent: true, keep: false,
           labels: { ...residentLabels(binding, role.name),

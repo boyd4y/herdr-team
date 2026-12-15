@@ -38,6 +38,11 @@
       "model": "best"
     }
   },
+  "agy": {
+    "default": {
+      "model": "default"
+    }
+  },
   "grok": {
     "default": {
       "model": "default",
