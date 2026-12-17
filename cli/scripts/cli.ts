@@ -31,7 +31,7 @@ import { canonicalKind, CARD_DISPOSITIONS, isRoleLifecycle, isTaskInactive, NAME
 import { confirmedFeatures, FeatureError, featureKey, finishFeature, scopeFor, validateFeature } from "./lib/team/features.ts";
 import { callerSpace, managedContext } from "./lib/runtime/context.ts";
 import { readProxyEnv } from "./lib/runtime/agent-env.ts";
-import { bindDesktop, desktopDown, desktopUp, DesktopError, realDesktop, registeredDesktopBinding, projectDesktopBinding, showDesktopBinding, unbindDesktop, type DesktopTerminal } from "./lib/runtime/desktop.ts";
+import { bindDesktop, desktopDown, desktopUp, DesktopError, realDesktop, registeredDesktopBinding, projectDesktopBinding, showDesktopBinding, spaceRootMismatchWarning, unbindDesktop, type DesktopTerminal } from "./lib/runtime/desktop.ts";
 import { withTeamLock } from "./lib/runtime/state.ts";
 import { desktopTaskRuntime, syncDesktopTaskSpaces, type DesktopTaskRuntime } from "./lib/runtime/desktop-dispatch.ts";
 import { taskRuntime } from "./lib/dispatch/runtime.ts";
@@ -1074,6 +1074,7 @@ async function cmdUp(args: string[], command = "up"): Promise<number> {
     out(parsed, { ...result, daemon, ...(name === undefined ? {} : { projectName: name }) }, [`space ${result.binding.space}  ${result.binding.root}`,
       ...projectLabel,
       `  daemon  ${daemon.action} (PID ${daemon.pid})`,
+      ...(result.warnings ?? []).map(warning => `  warning ${warning}`),
       ...(result.roles.length ? [] : ["  No roles configured."]),
       ...result.roles.map(role => `  ${role.action.padEnd(9)}${role.role}${role.terminal ? `  →  ${role.terminal}` : ""}${role.action === "deferred" ? "  (isolated role: starts when dispatched)" : ""}${role.failure ? `\n      ${role.failure}` : ""}`)].join("\n"));
     return result.roles.some(role => role.action === "failed") ? 2 : 0;
@@ -1163,7 +1164,17 @@ function cmdSpace(args: string[]): number {
     loadValidated(root);
     const binding = core ? bindDesktop({ root }, client, space, context.caller)
       : bindDesktop({ root }, client, space ?? callerSpace(context.caller, client));
-    return out(parsed, { binding }, `Bound ${binding.space} to ${binding.root}`);
+    let warning: string | null = null;
+    if (!core) {
+      try {
+        const live = client.rpc<{ terminals: DesktopTerminal[] }>("terminal.list", {}).terminals
+          .filter(terminal => terminal.state === "live" && !terminal.address.includes("/"));
+        warning = spaceRootMismatchWarning(client, binding, live);
+      } catch { /* Non-fatal diagnostic check. */ }
+    }
+    const warnings = warning ? [warning] : [];
+    return out(parsed, { binding, ...(warnings.length ? { warnings } : {}) },
+      [`Bound ${binding.space} to ${binding.root}`, ...warnings.map(item => `  warning ${item}`)].join("\n"));
   });
 }
 

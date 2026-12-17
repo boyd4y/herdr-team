@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
-import { existsSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { desktopAgentProgram, desktopAppMatches, desktopUp, bindDesktop, projectDesktopBinding, registeredDesktopBinding, showDesktopBinding, unbindDesktop, type DesktopClient, type DesktopTerminal } from "../scripts/lib/runtime/desktop.ts";
+import { desktopAgentProgram, desktopAppMatches, desktopUp, bindDesktop, ensureDesktopTaskSpace, projectDesktopBinding, registeredDesktopBinding, showDesktopBinding, unbindDesktop, type DesktopClient, type DesktopTerminal } from "../scripts/lib/runtime/desktop.ts";
 import { callerSpace, managedContext } from "../scripts/lib/runtime/context.ts";
 import { loadProject } from "../scripts/lib/team/project.ts";
 import { makeProject, writeRole } from "./helpers.ts";
@@ -212,4 +212,61 @@ test("Desktop agy launch merges trustedWorkspaces into existing inline --setting
     expect(settings.agentMode).toBe("auto");
     expect(settings.trustedWorkspaces).toContain(started.binding.root);
   } finally { f.cleanup(); }
+});
+
+test("bindDesktop refuses child task spaces and managed worktree checkouts without corrupting the registry", () => {
+  const f = fixture(), worktree = makeProject("managed-wt");
+  try {
+    const parent = bindDesktop({ root: f.root }, f.client, "space-one");
+    const taskSpace = ensureDesktopTaskSpace({ root: f.root }, f.client, parent, "sync@v0.1", worktree.root);
+    const spaces = [
+      f.space,
+      { id: taskSpace.space, machine: null, tabs: [{ terminals: [{ terminal: "wt-caller" }] }] },
+      { id: "space-fresh", machine: null, tabs: [{ terminals: [{ terminal: "fresh-caller" }] }] },
+    ];
+    f.client.spaces = () => spaces;
+
+    // Attempting to bind either the parent project or the worktree project onto the child task space fails.
+    expect(() => bindDesktop({ root: f.root }, f.client, taskSpace.space)).toThrow("child task space");
+    expect(() => bindDesktop({ root: worktree.root }, f.client, taskSpace.space)).toThrow("child task space");
+    // Attempting to bind the managed worktree checkout onto any other space also fails.
+    expect(() => bindDesktop({ root: worktree.root }, f.client, "space-fresh")).toThrow("managed worktree checkout");
+
+    // Registry stays valid and intact after rejected binds.
+    expect(showDesktopBinding(f.client, "space-one")).toEqual(parent);
+    expect(showDesktopBinding(f.client, taskSpace.space)?.feature).toBe("sync@v0.1");
+    expect(projectDesktopBinding({ root: worktree.root }, f.client)).toBeNull();
+  } finally { f.cleanup(); worktree.cleanup(); }
+});
+
+test("desktopUp warns when the bound Space's first terminal or folder points outside the project root", () => {
+  const f = fixture(), other = makeProject("other-repo");
+  try {
+    const subdir = join(f.root, "packages", "sub");
+    mkdirSync(subdir, { recursive: true });
+
+    // Case 1: first live terminal cwd points to a different directory -> warning emitted.
+    f.terminals.push({ address: "caller", state: "live", argv: ["/bin/zsh"], cwd: other.root, labels: { "herdr.space": "space-one" } });
+    const mismatched = desktopUp(loadProject(f.root), f.client, { space: "space-one" });
+    expect(mismatched.warnings).toHaveLength(1);
+    expect(mismatched.warnings![0]).toContain("first terminal");
+    expect(mismatched.warnings![0]).toContain("outside project root");
+
+    // Case 2: first live terminal foreground cwd moves into a subdirectory of the project root -> no warning.
+    f.terminals[0]!.foreground = { cwd: subdir, argv: ["zsh"] };
+    const matched = desktopUp(loadProject(f.root), f.client);
+    expect(matched.warnings).toBeUndefined();
+
+    // Case 3: no live terminal in space.tabs, falls back to space.folder outside root -> warning emitted.
+    f.terminals[0]!.state = "finished";
+    (f.space as { folder?: string }).folder = other.root;
+    const folderMismatch = desktopUp(loadProject(f.root), f.client);
+    expect(folderMismatch.warnings).toHaveLength(1);
+    expect(folderMismatch.warnings![0]).toContain("folder");
+
+    // Case 4: space.folder matches project root -> no warning.
+    (f.space as { folder?: string }).folder = f.root;
+    const folderMatched = desktopUp(loadProject(f.root), f.client);
+    expect(folderMatched.warnings).toBeUndefined();
+  } finally { f.cleanup(); other.cleanup(); }
 });

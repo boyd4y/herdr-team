@@ -242,6 +242,40 @@ export function projectDesktopBinding(project: Pick<Project, "root">, client: De
   return bindingAtRoot(readRegistry(client).value, realpathSync(project.root));
 }
 
+function canonicalPath(path: string): string {
+  try { return realpathSync(path); } catch { return resolve(path); }
+}
+
+/** Warns when the bound Space's first live terminal or folder points outside the bound project root. */
+export function spaceRootMismatchWarning(client: DesktopClient, binding: DesktopBinding, live: Terminal[]): string | null {
+  let space: AppSpace | undefined;
+  try { space = client.spaces().find(item => item.id === binding.space); } catch { return null; }
+  if (!space) return null;
+  const liveByAddress = new Map(live.map(terminal => [terminal.address, terminal]));
+  let source: "first terminal" | "folder" | null = null;
+  let dir: string | null = null;
+  for (const tab of space.tabs) {
+    for (const item of tab.terminals) {
+      const terminal = liveByAddress.get(item.terminal);
+      const cwd = terminal?.foreground?.cwd || terminal?.cwd;
+      if (cwd) {
+        dir = cwd;
+        source = "first terminal";
+        break;
+      }
+    }
+    if (dir) break;
+  }
+  if (!dir && space.folder) {
+    dir = space.folder;
+    source = "folder";
+  }
+  if (!dir || !isAbsolute(dir)) return null;
+  const resolved = canonicalPath(dir);
+  if (!outsideRoot(relative(binding.root, resolved))) return null;
+  return `Space ${binding.space}'s ${source} points to ${resolved}, which is outside project root ${binding.root}. Herdr's Spaces sidebar groups worktrees by the space's first terminal/folder, so child worktree spaces may not nest under ${binding.space} until its first tab is in ${binding.root}.`;
+}
+
 /** Persist under a project lock and Core's document compare-and-swap; never bind by name/cwd. */
 export function bindDesktop(project: Pick<Project, "root">, client: DesktopClient, explicitSpace?: string, coreCaller?: DesktopTerminal): DesktopBinding {
   const root = realpathSync(project.root);
@@ -256,6 +290,20 @@ export function bindDesktop(project: Pick<Project, "root">, client: DesktopClien
       throw new DesktopError("Bind from a live terminal in the intended Space on this Core");
     }
   } else localSpace(client, id);
+  const taskSpace = registry.value.tasks?.[id];
+  if (taskSpace) {
+    const scope = taskSpace.feature ? `feature ${taskSpace.feature}` : `task #${taskSpace.task}`;
+    throw new DesktopError(
+      `Space ${id} is a child task space (${scope}) owned by ${taskSpace.owner_space}; run up or space bind from the parent project space instead`,
+    );
+  }
+  const ownedCheckout = Object.values(registry.value.tasks ?? {}).find(task => canonicalPath(task.checkout) === root);
+  if (ownedCheckout) {
+    const scope = ownedCheckout.feature ? `feature ${ownedCheckout.feature}` : `task #${ownedCheckout.task}`;
+    throw new DesktopError(
+      `${root} is a managed worktree checkout (${scope}) owned by ${ownedCheckout.root} (space ${ownedCheckout.owner_space}); run up or space bind from the parent project checkout instead`,
+    );
+  }
   if (recorded && recorded.space !== id) {
     throw new DesktopError("This project is already bound to another Desktop space; explicitly unbind it before moving the team");
   }
@@ -442,6 +490,8 @@ export function desktopUp(project: Project, client: DesktopClient, options: { sp
     const binding = bindDesktop(project, client, existingBinding ? undefined : options.space);
     const live = client.rpc<{ terminals: Terminal[] }>("terminal.list", {}).terminals
       .filter(terminal => terminal.state === "live" && !terminal.address.includes("/"));
+    const mismatchWarning = spaceRootMismatchWarning(client, binding, live);
+    const warnings = mismatchWarning ? [mismatchWarning] : [];
     const occupiedNames = new Set(live.map(terminal => terminal.name));
     const roles: { role: string; action: string; terminal?: string; status?: string | null; failure?: string }[] = [];
     for (const role of project.roles) {
@@ -479,6 +529,6 @@ export function desktopUp(project: Project, client: DesktopClient, options: { sp
           failure: `${error instanceof Error ? error.message : error}. Inspect Core terminals before retrying.` });
       }
     }
-    return { runtime: "desktop", binding, roles };
+    return { runtime: "desktop", binding, roles, ...(warnings.length ? { warnings } : {}) };
   }));
 }
