@@ -1253,14 +1253,12 @@ export default class TeamConsole extends View {
         .child(div().text_size(10.5).text_color(t.muted).child(String(cards.length))))
       .children(cards.map(card));
     const emptyColumns = compactBoard ? columns.filter(column => !column.tasks.length) : [];
-    const boardView = !iterationTasks.length && !archivedTasks.length ? taskEmpty() : v_flex().id("status-board").w_full().min_w(0).gap(8).pb(4)
+    const boardView = !iterationTasks.length ? taskEmpty() : v_flex().id("status-board").w_full().min_w(0).gap(8).pb(4)
       .when(hasTaskBatchNotice, el => el.child(renderTaskBatchNotice()))
-      .when(!iterationTasks.length, el => el.child(taskEmpty()))
-      .when(iterationTasks.length > 0 && emptyColumns.length > 0, el => el.child(h_flex().gap(8).flex_wrap().px(3).children(emptyColumns.map(({ status, title }) =>
+      .when(emptyColumns.length > 0, el => el.child(h_flex().gap(8).flex_wrap().px(3).children(emptyColumns.map(({ status, title }) =>
         h_flex().gap(4).items_center().text_size(10.5).text_color(t.muted)
           .child(div().size(5).flex_none().rounded(3).bg(statusColor(status))).child(`${title} 0`)))))
-      .when(iterationTasks.length > 0, el => el.child(h_flex().w_full().min_w(0).flex_wrap().gap(columnGap).items_start().children(visibleColumns.map(column))))
-      .when(archivedTasks.length > 0, el => el.child(renderTaskArchiveSection()));
+      .child(h_flex().w_full().min_w(0).flex_wrap().gap(columnGap).items_start().children(visibleColumns.map(column)));
 
     const compactHeader = (this.width ?? WIDE) < 465;
     const narrowHeader = (this.width ?? WIDE) < 365;
