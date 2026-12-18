@@ -1165,8 +1165,9 @@ export default class TeamConsole extends View {
     const completedTasks = completedTaskCards(iterationTasks);
     const archivedTasks = archivedTaskCards(tasks, this.iteration, archivedVersions);
     const taskScopeNote = this.iteration !== null ? ` in ${this.iteration}` : "";
-    const taskBatchNotice = batchBanner("task", completedTasks.length, taskScopeNote, cx => this.archiveCompletedTasks(cx));
-    const taskArchiveSection = archivedTasks.length > 0 ? v_flex().id("task-archive-section").pt(4)
+    const hasTaskBatchNotice = this.batchAction?.kind === "task" && (Boolean(this.batchAction.busy) || Boolean(this.batchAction.error) || completedTasks.length > 0);
+    const renderTaskBatchNotice = () => batchBanner("task", completedTasks.length, taskScopeNote, cx => this.archiveCompletedTasks(cx));
+    const renderTaskArchiveSection = () => v_flex().id("task-archive-section").pt(4)
       .border_t(1).border_color(t.border).gap(2)
       .child(Button.new("task-toggle-archive").w_full().h(28).px(7).rounded(5).bg(t.raised)
         .flex().items_center().gap(6).text_size(11.5).text_color(t.foreground)
@@ -1175,7 +1176,7 @@ export default class TeamConsole extends View {
         .child(div().flex_1().min_w(0).font_semibold().child("Archive"))
         .child(div().text_color(t.muted).child(String(archivedTasks.length)))
         .child(svg(ICON(this.taskArchiveExpanded ? "chevron-down" : "chevron-right")).size(12).flex_none().text_color(t.muted)))
-      .when(this.taskArchiveExpanded, el => el.child(v_flex().gap(1).children(archivedTasks.map(taskRow)))) : null;
+      .when(this.taskArchiveExpanded, el => el.child(v_flex().gap(1).children(archivedTasks.map(taskRow))));
     const filters = listFilters(iterationTasks);
     const activeFilter = filters.some(filter => filter.status === this.filter) ? this.filter : "all";
     const visibleTasks = listTasks(iterationTasks, activeFilter);
@@ -1199,9 +1200,9 @@ export default class TeamConsole extends View {
         .when(canEditCards && completedTasks.length > 0 && (activeFilter === "all" || activeFilter === "done"),
           el => el.child(div().flex_1()).child(actionButton("task-archive-completed", `Archive completed (${completedTasks.length})`,
             cx => { this.batchAction = { kind: "task" }; cx.notify(); }, false, this.batchAction?.busy))))
-      .when(Boolean(taskBatchNotice), el => el.child(taskBatchNotice))
+      .when(hasTaskBatchNotice, el => el.child(renderTaskBatchNotice()))
       .child(visibleTasks.length ? v_flex().min_w(0).gap(1).children(visibleTasks.map(taskRow)) : taskEmpty(Boolean(iterationTasks.length)))
-      .when(Boolean(taskArchiveSection), el => el.child(taskArchiveSection));
+      .when(archivedTasks.length > 0, el => el.child(renderTaskArchiveSection()));
 
     // B. Board: one card in its recorded status column, with its current assignee.
     const card = task => {
@@ -1253,13 +1254,13 @@ export default class TeamConsole extends View {
       .children(cards.map(card));
     const emptyColumns = compactBoard ? columns.filter(column => !column.tasks.length) : [];
     const boardView = !iterationTasks.length && !archivedTasks.length ? taskEmpty() : v_flex().id("status-board").w_full().min_w(0).gap(8).pb(4)
-      .when(Boolean(taskBatchNotice), el => el.child(taskBatchNotice))
+      .when(hasTaskBatchNotice, el => el.child(renderTaskBatchNotice()))
       .when(!iterationTasks.length, el => el.child(taskEmpty()))
       .when(iterationTasks.length > 0 && emptyColumns.length > 0, el => el.child(h_flex().gap(8).flex_wrap().px(3).children(emptyColumns.map(({ status, title }) =>
         h_flex().gap(4).items_center().text_size(10.5).text_color(t.muted)
           .child(div().size(5).flex_none().rounded(3).bg(statusColor(status))).child(`${title} 0`)))))
       .when(iterationTasks.length > 0, el => el.child(h_flex().w_full().min_w(0).flex_wrap().gap(columnGap).items_start().children(visibleColumns.map(column))))
-      .when(Boolean(taskArchiveSection), el => el.child(taskArchiveSection));
+      .when(archivedTasks.length > 0, el => el.child(renderTaskArchiveSection()));
 
     const compactHeader = (this.width ?? WIDE) < 465;
     const narrowHeader = (this.width ?? WIDE) < 365;
