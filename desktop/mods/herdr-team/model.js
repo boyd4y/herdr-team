@@ -66,6 +66,10 @@ export function groupIssues(requirements, iteration, type) {
   return { groups: [...groups].filter(([, cards]) => cards.length).map(([status, cards]) => ({ status, cards })), archived };
 }
 
+export function completedIssueCards(groups) {
+  return groups.filter(group => group.status === "ready" || group.status === "accepted").flatMap(group => group.cards);
+}
+
 /** The shown space is a lookup key, never evidence of project ownership. */
 export function teamSpace(spaces, terminals) {
   const space = spaces.find(space => space.active);
@@ -255,6 +259,15 @@ export function taskFolder(task) {
   if (task.status === "deleted" || task.meta?.disposition === "deleted") return "trash";
   if (task.status === "archived" || task.status === "cancelled" || task.meta?.disposition === "archived") return "archive";
   return "current";
+}
+
+export function completedTaskCards(tasks) {
+  return tasks.filter(task => taskFolder(task) === "current" && task.status === "done");
+}
+
+export function archivedTaskCards(tasks, iteration, archivedVersions = new Set()) {
+  return tasksForIteration(tasks, iteration)
+    .filter(task => taskFolder(task) === "archive" && (iteration !== null || !archivedVersions.has(task.iteration)));
 }
 
 const finished = task => task.status === "done" || taskFolder(task) !== "current";

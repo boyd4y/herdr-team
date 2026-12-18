@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { childPath, pathKey, teamArgv } from "../desktop/mods/herdr-team/platform.js";
 import { teamArgv as agentsArgv } from "../desktop/mods/herdr-team-agents/platform.js";
-import { boardColumns, consoleBinding, filterInbox, flowNodes, groupIssues, groupTasks, iterationGroups, iterationOptions, listFilters, listTasks,
+import { archivedTaskCards, boardColumns, completedIssueCards, completedTaskCards, consoleBinding, filterInbox, flowNodes, groupIssues, groupTasks, iterationGroups, iterationOptions, listFilters, listTasks,
   QUIET_THRESHOLD_MS, requirementsForIteration, roleRows, sameTeam, scopedTerminals, serviceSpace, sortTasks, taskAssignee, taskDeliveryNotice, taskDocument, taskFolder, taskQuietHint, taskReviewPhase, tasksForIteration, tasksWithIterations, teamSpace, waitingOn } from "../desktop/mods/herdr-team/model.js";
 
 test("Service panels use the window's machine and only open local team and feature scopes", () => {
@@ -460,4 +460,26 @@ test("Inbox filters use read receipts independently of provider and delivery sta
   assert.deepEqual(filterInbox(rows, "all"), rows);
   assert.deepEqual(filterInbox(rows, "unread").map(row => row.id), ["current", "new-email"]);
   assert.deepEqual(filterInbox(rows, "read").map(row => row.id), ["processed", "read-email"]);
+});
+
+test("completedIssueCards, completedTaskCards and archivedTaskCards align batch archive counts and recovery visibility", () => {
+  const issues = [
+    { id: "R0001", iteration: "v1.0", type: "requirement", status: "ready" },
+    { id: "R0002", iteration: "v1.0", type: "defect", status: "accepted" },
+    { id: "R0003", iteration: "v1.0", type: "requirement", status: "in-progress" },
+    { id: "R0004", iteration: "v1.0", type: "requirement", status: "accepted", disposition: "archived" },
+  ];
+  const { groups } = groupIssues(issues, "v1.0", null);
+  assert.deepEqual(completedIssueCards(groups).map(card => card.id), ["R0001", "R0002"]);
+
+  const tasks = [
+    { id: "0001", status: "done", iteration: "v1.0" },
+    { id: "0002", status: "doing", iteration: "v1.0" },
+    { id: "0003", status: "done", iteration: "v1.0", meta: { disposition: "archived" } },
+    { id: "0004", status: "done", iteration: "v0.9", meta: { disposition: "archived" } },
+    { id: "0005", status: "done", iteration: "v1.0", meta: { disposition: "deleted" } },
+  ];
+  assert.deepEqual(completedTaskCards(tasks).map(task => task.id), ["0001"]);
+  assert.deepEqual(archivedTaskCards(tasks, null, new Set(["v0.9"])).map(task => task.id), ["0003"]);
+  assert.deepEqual(archivedTaskCards(tasks, "v0.9", new Set(["v0.9"])).map(task => task.id), ["0004"]);
 });

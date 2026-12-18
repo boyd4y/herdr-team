@@ -176,15 +176,52 @@ export function acceptRequirement(project: Project, id: string): Requirement {
 }
 
 export function setRequirementDisposition(project: Project, id: string, disposition?: CardDisposition): RequirementMetadata {
+  return setRequirementsDisposition(project, [id], disposition)[0]!;
+}
+
+export function setRequirementsDisposition(project: Project, ids: readonly string[], disposition?: CardDisposition): RequirementMetadata[] {
   return withTeamLock(project, "queue", () => {
-    const card = requireIssueMetadata(project, id);
-    if (card.disposition === "deleted" && disposition !== "deleted") throw new RequirementError(`Issue ${id} was permanently deleted`);
-    if (card.disposition === disposition && disposition !== "deleted") return card;
-    migrateIssueStore(project);
-    const { disposition: _previous, ...metadata } = card;
-    const updated = disposition === undefined ? metadata : { ...metadata, disposition };
-    saveIssueMetadata(project, updated, card);
-    if (disposition === "deleted") eraseDeletedIssueText(project, id);
-    return updated;
+    const uniqueIds = [...new Set(ids)];
+    const cards = uniqueIds.map(id => {
+      const card = requireIssueMetadata(project, id);
+      if (card.disposition === "deleted" && disposition !== "deleted") throw new RequirementError(`Issue ${id} was permanently deleted`);
+      return card;
+    });
+    const needsWrite = cards.some(card => card.disposition !== disposition || disposition === "deleted");
+    if (needsWrite) migrateIssueStore(project);
+    return cards.map(card => {
+      if (card.disposition === disposition && disposition !== "deleted") return card;
+      const { disposition: _previous, ...metadata } = card;
+      const updated = disposition === undefined ? metadata : { ...metadata, disposition };
+      saveIssueMetadata(project, updated, card);
+      if (disposition === "deleted") eraseDeletedIssueText(project, card.id);
+      return updated;
+    });
+  });
+}
+
+export function archiveCompletedRequirements(
+  project: Project,
+  options: { iteration?: string; type?: RequirementType } = {},
+): RequirementMetadata[] {
+  const selectedVersion = options.iteration === undefined ? undefined : validateIteration(options.iteration);
+  return withTeamLock(project, "queue", () => {
+    const fresh = loadProject(project.root, { taskBodies: false, roleBodies: false });
+    const hidden = readHiddenIterations(fresh);
+    const linkedTasks = indexRequirementTasks(fresh);
+    const targets = listIssueMetadata(fresh).filter(card => {
+      if (card.disposition !== undefined) return false;
+      if (!matchesIteration(iterationVersion(card.iteration), selectedVersion, hidden)) return false;
+      if (options.type !== undefined && card.type !== options.type) return false;
+      const { status } = requirementSummary(card, linkedTasks.get(card.id) ?? []);
+      return status === "ready" || status === "accepted";
+    });
+    if (!targets.length) return [];
+    migrateIssueStore(fresh);
+    return targets.map(card => {
+      const updated: RequirementMetadata = { ...card, disposition: "archived" };
+      saveIssueMetadata(fresh, updated, card);
+      return updated;
+    });
   });
 }

@@ -20,8 +20,8 @@ import { formatProblems, validateTaskDependencies } from "../team/validate.ts";
 import { integrationFor } from "./verification.ts";
 import { loadProject } from "../team/project.ts";
 import { withTeamLock } from "../runtime/state.ts";
-import { requireIssueMetadata, RequirementError } from "../team/issue-store.ts";
-import { validateIteration } from "../team/requirements.ts";
+import { listIssueMetadata, requireIssueMetadata, RequirementError } from "../team/issue-store.ts";
+import { iterationVersion, matchesIteration, readHiddenIterations, taskIteration, validateIteration } from "../team/requirements.ts";
 import { validateFeature } from "../team/features.ts";
 import { deliveryFor } from "../dispatch/delivery.ts";
 
@@ -234,38 +234,77 @@ export function editTask(
 const clearedAssignment = { delivery: null, review: null, acceptance: null, integration: null, test_result: null, pr_decision: null };
 
 export function setTaskDisposition(project: Project, id: string, disposition?: CardDisposition, force = false): TaskCard {
+  return setTasksDisposition(project, [id], disposition, force)[0]!;
+}
+
+export function setTasksDisposition(project: Project, ids: readonly string[], disposition?: CardDisposition, force = false): TaskCard[] {
   return withTeamLock(project, "queue", () => {
     const fresh = loadProject(project.root);
-    const card = findTask(fresh, id);
-    if (taskDisposition(card) === disposition) return card;
-    if (card.status === "done") {
-      // A hidden completed task still satisfies dependencies and issue acceptance.
-      writeTaskMeta(fresh, card, { disposition });
-    } else if (!disposition) {
-      assertRole(fresh, card.role, "role");
-      for (const role of card.handoff) assertRole(fresh, role, "handoff entry");
-      if (typeof card.meta.requirement === "string") {
-        const issue = requireIssueMetadata(fresh, card.meta.requirement);
-        if (issue.disposition !== "deleted" && issue.acceptedAt) {
-          throw new TaskError(`Task #${id} belongs to an accepted issue. Create a follow-up task instead.`);
+    const uniqueIds = [...new Set(ids)];
+    const targetIds = new Set(uniqueIds);
+    const cards = uniqueIds.map(id => findTask(fresh, id));
+    const updates: { card: TaskCard; patch: Record<string, unknown> }[] = [];
+
+    for (const card of cards) {
+      if (taskDisposition(card) === disposition) continue;
+      if (card.status === "done") {
+        // A hidden completed task still satisfies dependencies and issue acceptance.
+        updates.push({ card, patch: { disposition } });
+      } else if (!disposition) {
+        assertRole(fresh, card.role, "role");
+        for (const role of card.handoff) assertRole(fresh, role, "handoff entry");
+        if (typeof card.meta.requirement === "string") {
+          const issue = requireIssueMetadata(fresh, card.meta.requirement);
+          if (issue.disposition !== "deleted" && issue.acceptedAt) {
+            throw new TaskError(`Task #${card.id} belongs to an accepted issue. Create a follow-up task instead.`);
+          }
         }
+        updates.push({ card, patch: { status: "todo", disposition: undefined, ...clearedAssignment } });
+      } else if (taskDisposition(card)) {
+        updates.push({ card, patch: { disposition, ...(isTerminal(card.status) ? { status: "todo" } : {}) } });
+      } else {
+        if (integrationFor(card)?.state === "running") throw new TaskError("Integration is running; wait for it to finish before changing visibility");
+        const dependents = fresh.tasks.filter(task => !isTaskInactive(task) && !targetIds.has(task.id) && task.dependsOn.includes(card.id));
+        if (dependents.length) {
+          throw new TaskError(`Tasks ${dependents.map(task => "#" + task.id).join(", ")} depend on #${card.id}. Update their dependencies first.`);
+        }
+        if (card.status !== "todo" && !force) throw new TaskError(`#${card.id} is ${card.status}. Use --force to end its current assignment.`);
+        // Preserve the assignment address so the daemon can verify and reclaim its agent.
+        const delivery = deliveryFor(card);
+        updates.push({ card, patch: { ...clearedAssignment, disposition,
+          ...(delivery?.terminal || delivery?.pane_id ? { delivery } : {}) } });
       }
-      writeTaskMeta(fresh, card, { status: "todo", disposition: undefined, ...clearedAssignment });
-    } else if (taskDisposition(card)) {
-      writeTaskMeta(fresh, card, { disposition, ...(isTerminal(card.status) ? { status: "todo" } : {}) });
-    } else {
-      if (integrationFor(card)?.state === "running") throw new TaskError("Integration is running; wait for it to finish before changing visibility");
-      const dependents = fresh.tasks.filter(task => !isTaskInactive(task) && task.dependsOn.includes(id));
-      if (dependents.length) {
-        throw new TaskError(`Tasks ${dependents.map(task => "#" + task.id).join(", ")} depend on #${id}. Update their dependencies first.`);
-      }
-      if (card.status !== "todo" && !force) throw new TaskError(`#${id} is ${card.status}. Use --force to end its current assignment.`);
-      // Preserve the assignment address so the daemon can verify and reclaim its agent.
-      const delivery = deliveryFor(card);
-      writeTaskMeta(fresh, card, { ...clearedAssignment, disposition,
-        ...(delivery?.terminal || delivery?.pane_id ? { delivery } : {}) });
     }
-    return findTask(loadProject(project.root), id);
+
+    for (const { card, patch } of updates) writeTaskMeta(fresh, card, patch);
+    if (!updates.length) return cards;
+    const reloaded = loadProject(project.root);
+    return uniqueIds.map(id => findTask(reloaded, id));
+  });
+}
+
+export function archiveCompletedTasks(
+  project: Project,
+  options: { iteration?: string; role?: string } = {},
+): TaskCard[] {
+  const selectedVersion = options.iteration === undefined ? undefined : validateIteration(options.iteration);
+  return withTeamLock(project, "queue", () => {
+    const fresh = loadProject(project.root, { taskBodies: false, roleBodies: false });
+    const inherited = new Set<string>();
+    for (const task of fresh.tasks) {
+      if (!task.meta.iteration && typeof task.meta.requirement === "string") inherited.add(task.meta.requirement);
+    }
+    const issueIterations = new Map(listIssueMetadata(fresh, inherited).map(card => [card.id, iterationVersion(card.iteration)] as const));
+    const hiddenIterations = readHiddenIterations(fresh);
+    const targets = fresh.tasks.filter(task => {
+      if (taskDisposition(task) !== undefined || task.status !== "done") return false;
+      if (options.role !== undefined && task.role !== options.role) return false;
+      return matchesIteration(taskIteration(task, issueIterations), selectedVersion, hiddenIterations);
+    });
+    if (!targets.length) return [];
+    for (const task of targets) writeTaskMeta(fresh, task, { disposition: "archived" });
+    const reloaded = loadProject(project.root, { taskBodies: false, roleBodies: false });
+    return targets.map(task => findTask(reloaded, task.id));
   });
 }
 

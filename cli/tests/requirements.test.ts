@@ -221,3 +221,123 @@ test("task iterations can override an issue and be archived independently", () =
     expect(json("tasks", "--iteration", "", "--all")).toMatchObject([{ id: independent.id }]);
   } finally { fixture.cleanup(); }
 });
+
+test("issue archive supports batch --completed (ready and accepted), filters, multi-ID, and restore", () => {
+  const fixture = makeProject();
+  try {
+    twoRoles(fixture.root);
+    const run = (...args: string[]) => Bun.spawnSync([process.execPath, join(import.meta.dir, "../scripts/cli.ts"), ...args], {
+      cwd: fixture.root, env: { ...process.env, HERDR_ENV: "0" },
+    });
+    const json = (...args: string[]) => {
+      const result = run(...args, "--json");
+      if (result.exitCode !== 0) throw new Error(result.stderr.toString());
+      return JSON.parse(result.stdout.toString());
+    };
+
+    const rReady = json("issue", "create", "Ready requirement", "--iteration", "v1.0");
+    const rAccepted = json("issue", "create", "Accepted defect", "--type", "defect", "--iteration", "v1.0");
+    const rProgress = json("issue", "create", "In-progress requirement", "--iteration", "v1.0");
+    const rPlanned = json("issue", "create", "Planned requirement", "--iteration", "v1.0");
+    const rOtherIter = json("issue", "create", "Other iteration ready", "--iteration", "v2.0");
+    const rArchivedIter = json("issue", "create", "Hidden iteration accepted", "--iteration", "v0.9");
+
+    writeTask(fixture.root, "0001-ready", taskMeta({ title: "Done for R1", status: "done", requirement: rReady.id }));
+    writeTask(fixture.root, "0002-acc", taskMeta({ title: "Done for R2", status: "done", requirement: rAccepted.id }));
+    writeTask(fixture.root, "0003-wip", taskMeta({ title: "Doing for R3", status: "doing", requirement: rProgress.id }));
+    writeTask(fixture.root, "0004-v2", taskMeta({ title: "Done for R5", status: "done", requirement: rOtherIter.id }));
+    writeTask(fixture.root, "0005-old", taskMeta({ title: "Done for R6", status: "done", requirement: rArchivedIter.id }));
+
+    json("issue", "accept", rAccepted.id);
+    json("issue", "accept", rArchivedIter.id);
+    json("iteration", "archive", "v0.9");
+
+    // Reject invalid flag combinations.
+    expect(run("issue", "archive", "--completed", rReady.id).exitCode).toBe(2);
+    expect(run("issue", "archive", rReady.id, "--iteration", "v1.0").exitCode).toBe(2);
+    expect(run("issue", "archive", rReady.id, "R9999").exitCode).toBe(2);
+    // Failed multi-ID leaves first card untouched.
+    expect(json("issue", "show", rReady.id).disposition).toBeUndefined();
+
+    // Filter by type + iteration only archives the matching completed issue.
+    const defectsOnly = json("issue", "archive", "--completed", "--iteration", "v1.0", "--type", "defect");
+    expect(defectsOnly.count).toBe(1);
+    expect(defectsOnly.archived.map((c: { id: string }) => c.id)).toEqual([rAccepted.id]);
+
+    // Default --completed archives remaining ready/accepted issues in active iterations (skips v0.9 archived iteration and unfinished issues).
+    const remaining = json("issue", "archive", "--completed");
+    expect(remaining.count).toBe(2);
+    expect(remaining.archived.map((c: { id: string }) => c.id)).toEqual([rReady.id, rOtherIter.id]);
+
+    // Re-running --completed is a clean no-op.
+    const emptyText = run("issue", "archive", "--completed");
+    expect(emptyText.exitCode).toBe(0);
+    expect(emptyText.stdout.toString().trim()).toBe("No completed issues to archive.");
+    expect(json("issue", "archive", "--completed")).toEqual({ archived: [], count: 0 });
+
+    // Unfinished issues remain active; archived-iteration issue stayed unarchived.
+    expect(json("issue", "list").map((c: { id: string }) => c.id).sort()).toEqual([rProgress.id, rPlanned.id].sort());
+    expect(json("issue", "show", rArchivedIter.id).disposition).toBeUndefined();
+
+    // Multi-ID archive archives explicit issues and can be restored.
+    const multi = json("issue", "archive", rProgress.id, rPlanned.id);
+    expect(multi.count).toBe(2);
+    expect(json("issue", "list")).toEqual([]);
+    expect(json("issue", "restore", rReady.id)).toMatchObject({ id: rReady.id });
+    expect(json("issue", "list").map((c: { id: string }) => c.id)).toEqual([rReady.id]);
+  } finally { fixture.cleanup(); }
+});
+
+test("task archive supports batch --completed, iteration/role filters, multi-ID, and restore", () => {
+  const fixture = makeProject();
+  try {
+    twoRoles(fixture.root);
+    const run = (...args: string[]) => Bun.spawnSync([process.execPath, join(import.meta.dir, "../scripts/cli.ts"), ...args], {
+      cwd: fixture.root, env: { ...process.env, HERDR_ENV: "0" },
+    });
+    const json = (...args: string[]) => {
+      const result = run(...args, "--json");
+      if (result.exitCode !== 0) throw new Error(result.stderr.toString());
+      return JSON.parse(result.stdout.toString());
+    };
+
+    const issueV1 = json("issue", "create", "Feature v1", "--iteration", "v1.0");
+    writeTask(fixture.root, "0001-done-inherited", taskMeta({ title: "Done via issue", status: "done", role: "dev", requirement: issueV1.id }));
+    writeTask(fixture.root, "0002-done-qa", taskMeta({ title: "Done QA", status: "done", role: "qa", iteration: "v1.0" }));
+    writeTask(fixture.root, "0003-done-v2", taskMeta({ title: "Done v2", status: "done", role: "dev", iteration: "v2.0" }));
+    writeTask(fixture.root, "0004-doing", taskMeta({ title: "Still doing", status: "doing", role: "dev", iteration: "v1.0" }));
+    writeTask(fixture.root, "0005-todo-a", taskMeta({ title: "Todo A", status: "todo", role: "dev" }));
+    writeTask(fixture.root, "0006-todo-b", taskMeta({ title: "Todo B", status: "todo", role: "dev", depends_on: ["0005"] }));
+
+    // Reject invalid flag combinations.
+    expect(run("task", "archive", "--completed", "0001").exitCode).toBe(2);
+    expect(run("task", "archive", "--completed", "--force").exitCode).toBe(2);
+    expect(run("task", "archive", "0001", "--iteration", "v1.0").exitCode).toBe(2);
+
+    // Filter by iteration + role (tests inherited iteration from issue too).
+    const devV1 = json("task", "archive", "--completed", "--iteration", "v1.0", "--role", "dev");
+    expect(devV1.count).toBe(1);
+    expect(devV1.archived.map((t: { id: string }) => t.id)).toEqual(["0001"]);
+
+    // Archive remaining done tasks across active iterations.
+    const restDone = json("task", "archive", "--completed");
+    expect(restDone.count).toBe(2);
+    expect(restDone.archived.map((t: { id: string }) => t.id)).toEqual(["0002", "0003"]);
+
+    // Re-running --completed is a clean no-op.
+    const emptyText = run("task", "archive", "--completed");
+    expect(emptyText.exitCode).toBe(0);
+    expect(emptyText.stdout.toString().trim()).toBe("No completed tasks to archive.");
+
+    // Multi-ID archive with a dependency pair succeeds together when both are included; fails atomically if one is invalid.
+    expect(run("task", "archive", "0005", "9999").exitCode).toBe(2);
+    expect(json("task", "show", "0005").meta.disposition).toBeUndefined();
+    const chain = json("task", "archive", "0005", "0006");
+    expect(chain.count).toBe(2);
+    expect(json("task", "list", "--disposition", "archived").map((t: { id: string }) => t.id).sort()).toEqual(["0001", "0002", "0003", "0005", "0006"]);
+
+    // Restore brings an archived task back.
+    expect(json("task", "restore", "0001")).toMatchObject({ id: "0001", status: "done" });
+    expect(json("task", "show", "0001").meta.disposition).toBeUndefined();
+  } finally { fixture.cleanup(); }
+});

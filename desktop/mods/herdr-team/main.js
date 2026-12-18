@@ -1,7 +1,7 @@
 import { View, div, image, svg } from "gpui-kit";
 import { Button, Link, Popover, TextView, h_flex, v_flex } from "gpui-base";
 import { checking, closeOverlay, exec, focused, knownAgents, layout, nextCommand, openOverlay, panes, props, run, settings, spaces, terminals, theme, watchFolder, window } from "herdr";
-import { boardColumns, consoleBinding, filterInbox, flowNodes, groupIssues, INBOX_FILTERS, issueStatusLabel, iterationGroups, iterationVersion, listFilters, listTasks,
+import { archivedTaskCards, boardColumns, completedIssueCards, completedTaskCards, consoleBinding, filterInbox, flowNodes, groupIssues, INBOX_FILTERS, issueStatusLabel, iterationGroups, iterationVersion, listFilters, listTasks,
   roleRows, sameTeam, scopedTerminals, serviceSpace, sortTasks, taskAssignee, taskDeliveryNotice, taskDocument, taskFolder, taskQuietHint, taskReviewPhase, tasksForIteration, tasksWithIterations, teamSpace, waitingOn } from "./model.js";
 import { sample } from "./sample.js";
 import { absolutePath, childPath, pathKey, teamArgv } from "./platform.js";
@@ -78,6 +78,8 @@ export default class TeamConsole extends View {
     this.inboxFolder = "active"; this.inboxFilter = "all"; this.inboxRows = []; this.inboxRequest = 0; this.inboxMessage = null;
     this.bodies = new Map();
     this.taskAction = null;
+    this.batchAction = null;
+    this.taskArchiveExpanded = false;
     this.view = localStorage.getItem("view") === "board" ? "board" : "list";
     this.demoView = "board";
     this.setup = null;
@@ -192,6 +194,8 @@ export default class TeamConsole extends View {
     this.issueGroupExpansion = new Map(); this.issueAction = null;
     this.iterations = null; this.iteration = null; this.iterationMenu = false; this.requirementType = null;
     this.taskAction = null;
+    this.batchAction = null;
+    this.taskArchiveExpanded = false;
     this.bodies = new Map();
   }
 
@@ -498,7 +502,7 @@ export default class TeamConsole extends View {
   showInbox(folder, cx) {
     const changed = this.inboxFolder !== folder;
     this.section = "inbox";
-    this.selected = null; this.selectedRequirement = null; this.iterationMenu = false; this.inboxMessage = null;
+    this.selected = null; this.selectedRequirement = null; this.iterationMenu = false; this.inboxMessage = null; this.batchAction = null;
     this.inboxFolder = folder;
     if (changed) { this.inboxRows = []; this.inboxError = null; }
     this.loadInbox(cx);
@@ -707,6 +711,7 @@ export default class TeamConsole extends View {
     this.selected = null;
     this.selectedRequirement = null; this.iteration = null; this.iterationMenu = false; this.requirementType = null;
     this.issueGroupExpansion = new Map(); this.issueAction = null;
+    this.batchAction = null; this.taskArchiveExpanded = false;
     this.resetInbox();
     if (this.preview) { this.pendingWatch?.cancel(); this.watchFor = null; }
     else this.load(cx);
@@ -738,6 +743,7 @@ export default class TeamConsole extends View {
     else this.view = view;
     this.selected = null;
     this.taskAction = null;
+    this.batchAction = null;
     this.selectedRequirement = null;
     this.iterationMenu = false;
     if (!showcase) localStorage.setItem("view", view);
@@ -749,6 +755,7 @@ export default class TeamConsole extends View {
     this.section = "tasks";
     this.selected = id;
     this.taskAction = null;
+    this.batchAction = null;
     this.selectedRequirement = null;
     this.iterationMenu = false;
     if (id) this.loadBody(id, cx);
@@ -801,6 +808,7 @@ export default class TeamConsole extends View {
     this.selected = null;
     this.selectedRequirement = id;
     this.issueAction = null;
+    this.batchAction = null;
     this.iterationMenu = false;
     if (id) this.loadRequirement(id, cx);
     cx.notify();
@@ -828,6 +836,63 @@ export default class TeamConsole extends View {
         this.load(cx);
       } catch (error) {
         if (this.issueAction === request) this.issueAction = { ...request, busy: false, error: errorMessage(error) };
+      } finally { if (!this.closed) cx.notify(); }
+    });
+  }
+
+  archiveCompletedTasks(cx) {
+    const binding = this.binding;
+    if (this.preview || !binding || binding.machine || this.batchAction?.busy) return;
+    const iteration = this.iteration;
+    const request = this.batchAction = { kind: "task", busy: true };
+    cx.notify();
+    cx.spawn(async cx => {
+      try {
+        const args = ["task", "archive", "--completed", "--root", binding.root, "--json"];
+        if (iteration !== null) args.push("--iteration", iteration);
+        const result = await team(args, { cwd: binding.root, timeout: 50_000 });
+        const data = teamJson(result, "task archive");
+        if (this.closed || this.binding !== binding) return;
+        const archived = new Map((Array.isArray(data.archived) ? data.archived : []).map(card => [card.id, card]));
+        if (archived.size) {
+          this.tasks = this.tasks.map(card => {
+            const updated = archived.get(card.id);
+            return updated ? { ...card, status: updated.status, meta: updated.meta } : card;
+          });
+        }
+        if (this.batchAction === request) this.batchAction = null;
+        this.load(cx);
+      } catch (error) {
+        if (this.batchAction === request) this.batchAction = { ...request, busy: false, error: errorMessage(error) };
+      } finally { if (!this.closed) cx.notify(); }
+    });
+  }
+
+  archiveCompletedIssues(cx) {
+    const binding = this.binding;
+    if (this.preview || !binding || binding.machine || this.batchAction?.busy) return;
+    const iteration = this.iteration, type = this.requirementType;
+    const request = this.batchAction = { kind: "issue", busy: true };
+    cx.notify();
+    cx.spawn(async cx => {
+      try {
+        const args = ["issue", "archive", "--completed", "--root", binding.root, "--json"];
+        if (iteration !== null) args.push("--iteration", iteration);
+        if (type !== null) args.push("--type", type);
+        const result = await team(args, { cwd: binding.root, timeout: 50_000 });
+        const data = teamJson(result, "issue archive");
+        if (this.closed || this.binding !== binding) return;
+        const archived = new Map((Array.isArray(data.archived) ? data.archived : []).map(card => [card.id, card]));
+        if (archived.size) {
+          this.requirements = this.requirements.map(row => {
+            const updated = archived.get(row.id);
+            return updated ? { ...row, acceptedAt: updated.acceptedAt, disposition: updated.disposition } : row;
+          });
+        }
+        if (this.batchAction === request) this.batchAction = null;
+        this.load(cx);
+      } catch (error) {
+        if (this.batchAction === request) this.batchAction = { ...request, busy: false, error: errorMessage(error) };
       } finally { if (!this.closed) cx.notify(); }
     });
   }
@@ -1045,6 +1110,27 @@ export default class TeamConsole extends View {
             .child(detailMarkdown(`body-${task.id}-history`, history)))));
     };
 
+    const canEditCards = !this.preview && Boolean(binding) && !binding.machine;
+    const batchBanner = (kind, count, scopeNote, onConfirm) => {
+      const action = this.batchAction?.kind === kind ? this.batchAction : null;
+      if (!action) return null;
+      const noun = kind === "issue" ? (count === 1 ? "issue" : "issues") : (count === 1 ? "task" : "tasks");
+      const plural = kind === "issue" ? "issues" : "tasks";
+      if (action.busy) return div().id(`${kind}-batch-busy`).text_size(12).text_color(t.muted).child(`Archiving completed ${plural}…`);
+      if (action.error) return h_flex().id(`${kind}-batch-error`).gap(8).items_center().flex_wrap()
+        .child(div().flex_1().min_w(0).text_size(12).text_color(t.blocked).child(action.error))
+        .child(actionButton(`${kind}-batch-dismiss`, "Dismiss", cx => { this.batchAction = null; cx.notify(); }));
+      if (!count) return null;
+      return v_flex().id(`${kind}-batch-confirm`).p(10).gap(8).rounded(7).bg(t.surface)
+        .child(div().font_semibold().child(`Archive ${count} completed ${noun}?`))
+        .child(div().text_size(12).text_color(t.muted).child(kind === "issue"
+          ? `Ready and accepted issues${scopeNote} move to Archive and can be restored anytime.`
+          : `Done tasks${scopeNote} move to Archive and can be restored anytime.`))
+        .child(h_flex().gap(6).flex_wrap()
+          .child(actionButton(`${kind}-batch-back`, "Go back", cx => { this.batchAction = null; cx.notify(); }))
+          .child(actionButton(`${kind}-batch-apply`, `Archive ${plural}`, cx => onConfirm(cx))));
+    };
+
     // A. List: narrow-sidebar rows, explicit status filters and attention order.
     const taskRow = task => {
       const owner = taskAssignee(task, roles, this.agentPrograms);
@@ -1053,14 +1139,16 @@ export default class TeamConsole extends View {
       const quiet = taskQuietHint(task, roles);
       const needsInput = report === "needs input";
       const notHandedOff = report === "awaiting handoff" && task.status === "doing";
+      const folder = taskFolder(task);
+      const statusText = taskDisplayLabel(task);
       owner.name = visibleRole(owner.name);
       return v_flex().id(`task-${task.id}`).px(6).py(7).gap(4).rounded(6).min_w(0)
-        .tooltip([`#${task.id} · ${task.title}`, taskDisplayLabel(task), notice?.reason, quiet?.detail, task.iteration, needsInput && "Needs input", notHandedOff && "Done · Not handed off", assigneeTooltip(owner)].filter(Boolean).join("\n"))
+        .tooltip([`#${task.id} · ${task.title}`, statusText, folder !== "current" && label(folder), notice?.reason, quiet?.detail, task.iteration, needsInput && "Needs input", notHandedOff && "Done · Not handed off", assigneeTooltip(owner)].filter(Boolean).join("\n"))
         .hover(s => s.bg(t.hover))
         .on_click((_e, cx) => this.select(task.id, cx))
         .child(h_flex().gap(8).items_center().min_w(0)
-          .child(div().size(7).mx(3.5).flex_none().rounded(4).bg(taskDisplayColor(task)))
-          .child(div().flex_1().min_w(0).truncate().text_size(12.5).text_color(task.status === "done" ? t.muted : t.foreground).child(task.title))
+          .child(div().size(7).mx(3.5).flex_none().rounded(4).bg(folder === "current" ? taskDisplayColor(task) : t.dim))
+          .child(div().flex_1().min_w(0).truncate().text_size(12.5).text_color(task.status === "done" || folder !== "current" ? t.muted : t.foreground).child(task.title))
           .when(Boolean(task.iteration), el => el.child(iterationTag(`list-iteration-${task.id}`, task.iteration)))
           .when(task.priority === "P0" || task.priority === "P1", el => el.child(pill(task.priority, priorityColor(task.priority)))))
         .child(h_flex().pl(22).gap(6).items_center().min_w(0).text_size(11)
@@ -1069,10 +1157,25 @@ export default class TeamConsole extends View {
           .when(needsInput, el => el.child(div().flex_none().text_color(inputColor).child("Needs input")))
           .when(notHandedOff, el => el.child(div().flex_none().text_color(inputColor).child("Not handed off")))
           .when(Boolean(quiet) && !needsInput && !notHandedOff, el => el.child(div().flex_none().text_color(t.muted).child(quiet.label)))
-          .child(div().flex_none().text_color(taskDisplayColor(task)).child(taskDisplayLabel(task))))
+          .when(Boolean(statusText), el => el.child(div().flex_none().text_color(taskDisplayColor(task)).child(statusText)))
+          .when(folder !== "current", el => el.child(pill(label(folder), t.muted))))
         .when(Boolean(notice?.reason), el => el.child(div().pl(22).min_w(0).truncate().text_size(10.5)
           .text_color(notice.state === "failed" ? t.blocked : t.muted).child(notice.reason)));
     };
+    const completedTasks = completedTaskCards(iterationTasks);
+    const archivedTasks = archivedTaskCards(tasks, this.iteration, archivedVersions);
+    const taskScopeNote = this.iteration !== null ? ` in ${this.iteration}` : "";
+    const taskBatchNotice = batchBanner("task", completedTasks.length, taskScopeNote, cx => this.archiveCompletedTasks(cx));
+    const taskArchiveSection = archivedTasks.length > 0 ? v_flex().id("task-archive-section").pt(4)
+      .border_t(1).border_color(t.border).gap(2)
+      .child(Button.new("task-toggle-archive").w_full().h(28).px(7).rounded(5).bg(t.raised)
+        .flex().items_center().gap(6).text_size(11.5).text_color(t.foreground)
+        .accessibility_label(`${this.taskArchiveExpanded ? "Collapse" : "Expand"} Archived tasks (${archivedTasks.length})`)
+        .hover(s => s.bg(t.hover)).on_click((_e, cx) => { this.taskArchiveExpanded = !this.taskArchiveExpanded; cx.notify(); })
+        .child(div().flex_1().min_w(0).font_semibold().child("Archive"))
+        .child(div().text_color(t.muted).child(String(archivedTasks.length)))
+        .child(svg(ICON(this.taskArchiveExpanded ? "chevron-down" : "chevron-right")).size(12).flex_none().text_color(t.muted)))
+      .when(this.taskArchiveExpanded, el => el.child(v_flex().gap(1).children(archivedTasks.map(taskRow)))) : null;
     const filters = listFilters(iterationTasks);
     const activeFilter = filters.some(filter => filter.status === this.filter) ? this.filter : "all";
     const visibleTasks = listTasks(iterationTasks, activeFilter);
@@ -1081,7 +1184,7 @@ export default class TeamConsole extends View {
       .text_color(activeFilter === status ? t.foreground : t.muted)
       .tooltip(status === "open" ? "Open tasks · blocked, review and in progress first." : `${title} tasks`)
       .hover(s => s.bg(t.hover))
-      .on_click((_e, cx) => { this.filter = status; cx.notify(); })
+      .on_click((_e, cx) => { this.filter = status; this.batchAction = null; cx.notify(); })
       .child(div().text_size(11.5).font_medium().child(title))
       .child(div().text_size(10.5).text_color(t.dim).child(String(count)));
     const taskEmpty = (filtered = false) => (this.loading && !this.preview
@@ -1090,9 +1193,15 @@ export default class TeamConsole extends View {
       : this.iteration ? emptyState("No tasks in this iteration", "Choose another iteration to see its tasks.")
       : emptyState("No tasks yet", "Tasks will appear here once your team creates them.")).id("task-empty");
     const listView = v_flex().id("status-list").min_w(0).gap(8)
-      .when(!visibleTasks.length, el => el.flex_1().min_h(0))
-      .child(h_flex().flex_none().flex_wrap().gap(4).pb(8).border_b(1).border_color(t.border).children(filters.map(filterButton)))
-      .child(visibleTasks.length ? v_flex().min_w(0).gap(1).children(visibleTasks.map(taskRow)) : taskEmpty(Boolean(iterationTasks.length)));
+      .when(!visibleTasks.length && !archivedTasks.length, el => el.flex_1().min_h(0))
+      .child(h_flex().flex_none().flex_wrap().items_center().gap(4).pb(8).border_b(1).border_color(t.border)
+        .children(filters.map(filterButton))
+        .when(canEditCards && completedTasks.length > 0 && (activeFilter === "all" || activeFilter === "done"),
+          el => el.child(div().flex_1()).child(actionButton("task-archive-completed", `Archive completed (${completedTasks.length})`,
+            cx => { this.batchAction = { kind: "task" }; cx.notify(); }, false, this.batchAction?.busy))))
+      .when(Boolean(taskBatchNotice), el => el.child(taskBatchNotice))
+      .child(visibleTasks.length ? v_flex().min_w(0).gap(1).children(visibleTasks.map(taskRow)) : taskEmpty(Boolean(iterationTasks.length)))
+      .when(Boolean(taskArchiveSection), el => el.child(taskArchiveSection));
 
     // B. Board: one card in its recorded status column, with its current assignee.
     const card = task => {
@@ -1133,14 +1242,24 @@ export default class TeamConsole extends View {
       .child(h_flex().gap(6).items_center().h(24).px(3)
         .child(div().size(7).flex_none().rounded(4).bg(statusColor(status)))
         .child(div().flex_1().min_w(0).truncate().text_size(11.5).font_semibold().tooltip(title).child(title))
+        .when(status === "done" && canEditCards && cards.length > 0, el => el.child(Button.new("task-board-archive-completed")
+          .flex_none().h(20).px(6).rounded(4).border(1).border_color(t.border).text_size(10.5)
+          .text_color(this.batchAction?.busy ? t.dim : t.muted)
+          .tooltip(`Archive ${cards.length} completed ${cards.length === 1 ? "task" : "tasks"}${taskScopeNote}`)
+          .when(!this.batchAction?.busy, button => button.hover(s => s.bg(t.hover).text_color(t.foreground))
+            .on_click((_e, cx) => { this.batchAction = { kind: "task" }; cx.notify(); }))
+          .child("Archive")))
         .child(div().text_size(10.5).text_color(t.muted).child(String(cards.length))))
       .children(cards.map(card));
     const emptyColumns = compactBoard ? columns.filter(column => !column.tasks.length) : [];
-    const boardView = !iterationTasks.length ? taskEmpty() : v_flex().id("status-board").w_full().min_w(0).gap(8).pb(4)
-      .when(emptyColumns.length > 0, el => el.child(h_flex().gap(8).flex_wrap().px(3).children(emptyColumns.map(({ status, title }) =>
+    const boardView = !iterationTasks.length && !archivedTasks.length ? taskEmpty() : v_flex().id("status-board").w_full().min_w(0).gap(8).pb(4)
+      .when(Boolean(taskBatchNotice), el => el.child(taskBatchNotice))
+      .when(!iterationTasks.length, el => el.child(taskEmpty()))
+      .when(iterationTasks.length > 0 && emptyColumns.length > 0, el => el.child(h_flex().gap(8).flex_wrap().px(3).children(emptyColumns.map(({ status, title }) =>
         h_flex().gap(4).items_center().text_size(10.5).text_color(t.muted)
           .child(div().size(5).flex_none().rounded(3).bg(statusColor(status))).child(`${title} 0`)))))
-      .child(h_flex().w_full().min_w(0).flex_wrap().gap(columnGap).items_start().children(visibleColumns.map(column)));
+      .when(iterationTasks.length > 0, el => el.child(h_flex().w_full().min_w(0).flex_wrap().gap(columnGap).items_start().children(visibleColumns.map(column))))
+      .when(Boolean(taskArchiveSection), el => el.child(taskArchiveSection));
 
     const compactHeader = (this.width ?? WIDE) < 465;
     const narrowHeader = (this.width ?? WIDE) < 365;
@@ -1190,7 +1309,7 @@ export default class TeamConsole extends View {
       .flex().items_center().gap(6).text_size(11.5).bg(version === this.iteration ? t.selected : t.surface)
       .accessibility_label(version === null ? "All iterations" : `${version} · ${state === "archived" ? "Archived" : "Active"}`)
       .hover(s => s.bg(t.hover)).on_click((_e, cx) => {
-        this.iteration = version; this.iterationMenu = false;
+        this.iteration = version; this.iterationMenu = false; this.batchAction = null;
         if (state === "archived") this.load(cx);
         cx.notify();
       })
@@ -1214,12 +1333,21 @@ export default class TeamConsole extends View {
           .child(div().px(7).py(3).text_size(10.5).font_semibold().text_color(t.muted).child(state === "archived" ? "Archived" : "Active"))
           .children(versions.map(version => iterationOption(version, state))))));
     const issueListError = this.preview ? null : this.requirementError;
+    const completedIssues = completedIssueCards(requirementGroups);
+    const issueScopeParts = [this.requirementType ? `${this.requirementType}s` : null, this.iteration !== null ? `in ${this.iteration}` : null].filter(Boolean);
+    const issueScopeNote = issueScopeParts.length ? ` (${issueScopeParts.join(" · ")})` : "";
+    const issueBatchNotice = batchBanner("issue", completedIssues.length, issueScopeNote, cx => this.archiveCompletedIssues(cx));
     const emptyIssueList = Boolean(issueListError) || (!requirementGroups.length && !archivedIssues.length);
     const requirementList = v_flex().id("issue-list").min_w(0).gap(8)
       .when(emptyIssueList, el => el.flex_1().min_h(0))
-      .child(h_flex().id("issue-filters").self_start().flex_none().flex_wrap().gap(2).p(2).rounded(7).bg(t.raised)
-        .children(REQUIREMENT_TYPES.map(([type, name], index) => segment(`requirement-type-${index}`, name,
-          type === this.requirementType, cx => { this.requirementType = type; cx.notify(); }))))
+      .child(h_flex().w_full().min_w(0).flex_none().flex_wrap().items_center().gap(6)
+        .child(h_flex().id("issue-filters").self_start().flex_none().flex_wrap().gap(2).p(2).rounded(7).bg(t.raised)
+          .children(REQUIREMENT_TYPES.map(([type, name], index) => segment(`requirement-type-${index}`, name,
+            type === this.requirementType, cx => { this.requirementType = type; this.batchAction = null; cx.notify(); }))))
+        .when(canEditCards && !issueListError && completedIssues.length > 0, el => el.child(div().flex_1())
+          .child(actionButton("issue-archive-completed", `Archive completed (${completedIssues.length})`,
+            cx => { this.batchAction = { kind: "issue" }; cx.notify(); }, false, this.batchAction?.busy))))
+      .when(Boolean(issueBatchNotice), el => el.child(issueBatchNotice))
       .when(!emptyIssueList, el => el.children(requirementGroups.map(({ status, cards }) =>
         issueSection(status, issueStatusLabel(status), cards, { collapsed: status === "accepted", dot: issueColor(status) }))))
       .when(!issueListError && archivedIssues.length > 0, el => el.child(v_flex().id("issue-archive-section").pt(4)

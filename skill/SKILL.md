@@ -63,7 +63,7 @@ TEAM.md 不存在时，先按 [setup：团队约定](references/setup.md#团队�
 | 查任务 | `task list [--all]`、`task show ID`、`task retry ID` |
 | 交棒 | `task handoff ID --summary T [--commit [SHA] | --accept [SHA] | --reject]` |
 | 外部邮件 | `inbox list`、`inbox read MAIL_ID`、`inbox ack MAIL_ID` |
-| 归档 | `iteration archive V`、`issue archive ID` |
+| 归档 | `iteration archive V`、`issue archive ID... \| --completed`、`task archive ID... \| --completed` |
 
 `--body-file -` 从 stdin 读正文，用 heredoc 传入，不另建临时文件；中文标题会自动生成 slug。
 CLI 拒绝操作时，按报错提示处理或告诉用户，不改用 herdr skill、Computer Use 或 Herdr Desktop 界面绕过。

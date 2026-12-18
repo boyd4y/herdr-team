@@ -20,11 +20,11 @@ import { claimTask, retryDelivery } from "./lib/dispatch/queue.ts";
 import { readInboxDelivery } from "./lib/dispatch/inbox.ts";
 import { dispatch, down, LaunchError, up, workspaceLabelFor } from "./lib/dispatch/launch.ts";
 import { agentStatusLabel, buildReport, formatReport, formatTaskDetail, formatTasks } from "./lib/ui/status.ts";
-import { createTask, editTask, findTask, linkRequirementTask, setTaskDisposition, TaskError } from "./lib/tasks/cards.ts";
+import { archiveCompletedTasks, createTask, editTask, findTask, linkRequirementTask, setTaskDisposition, setTasksDisposition, TaskError } from "./lib/tasks/cards.ts";
 import { HANDOFF_SUMMARY_LIMIT, stamp } from "./lib/tasks/records.ts";
-import { acceptRequirement, addRequirement, editRequirements, indexRequirementTasks, iterationRows, iterationVersion, matchesIteration,
+import { acceptRequirement, addRequirement, archiveCompletedRequirements, editRequirements, indexRequirementTasks, iterationRows, iterationVersion, matchesIteration,
   readHiddenIterations, REQUIREMENT_STATUSES, requirementDetail, requirementSummary, requirementType,
-  setIterationState, setRequirementDisposition, taskIteration, validateIteration } from "./lib/team/requirements.ts";
+  setIterationState, setRequirementDisposition, setRequirementsDisposition, taskIteration, validateIteration } from "./lib/team/requirements.ts";
 import { listIssueMetadata, migrateIssueStore, readIssue, RequirementError, type Requirement } from "./lib/team/issue-store.ts";
 import { formatProblems, validateProject } from "./lib/team/validate.ts";
 import { canonicalKind, CARD_DISPOSITIONS, isRoleLifecycle, isTaskInactive, NAME_RE, STATUSES, taskDisposition, type Project } from "./lib/shared/types.ts";
@@ -150,7 +150,7 @@ const TASK_USAGE = `Usage: herdr-team task <subcommand> [arguments] [options]
   show ID                     Show one task and its history
   create "TITLE" --role ROLE  Create a task
   update ID [fields]          Change task fields
-  archive ID                  Move a task to Archive
+  archive ID... | --completed Move one, several, or all completed tasks to Archive
   restore ID                  Return a task from Archive or Trash
   delete ID                   Move a task to Trash
   dispatch ID                 Enqueue one task for delivery
@@ -169,7 +169,7 @@ const ISSUE_USAGE = `Usage: herdr-team issue <list|show|create|update|accept|arc
   create "TITLE" [--type requirement|defect]
   update ID [--title TITLE] [--iteration VERSION]
   accept ID
-  archive ID                  Move an issue to Archive
+  archive ID... | --completed Move one, several, or all completed issues to Archive
   restore ID                  Return an issue from Archive
   delete ID                   Permanently delete an issue
   link ISSUE_ID TASK_ID
@@ -546,15 +546,43 @@ function cmdBacklog(args: string[], name = "backlog"): number {
 }
 
 function cmdIssueDisposition(args: string[], action: "archive" | "delete" | "restore"): number {
-  const parsed = parseArgs(args, ["root"]);
+  const isArchive = action === "archive";
+  const parsed = parseArgs(args, isArchive ? ["root", "iteration", "type"] : ["root"]);
   if (parsed.flags.has("help")) {
-    process.stdout.write(`Usage: herdr-team issue ${action} ID [--root DIR | --project ID] [--json]\n`);
+    process.stdout.write(isArchive
+      ? "Usage: herdr-team issue archive ID [ID ...] [--root DIR | --project ID] [--json]\n"
+        + "       herdr-team issue archive --completed [--iteration VERSION] [--type requirement|defect] [--root DIR | --project ID] [--json]\n"
+        + "Move issues to Archive. --completed archives ready and accepted issues.\n"
+      : `Usage: herdr-team issue ${action} ID [--root DIR | --project ID] [--json]\n`);
     return 0;
   }
-  checkOptions(parsed, ["root"]);
-  const id = parsed.pos[0];
-  if (!id || parsed.pos.length !== 1) throw new UsageError(`Provide one issue ID to ${action}.`);
+  checkOptions(parsed, isArchive ? ["root", "iteration", "type"] : ["root"], isArchive ? ["completed"] : []);
+  const completed = isArchive && parsed.flags.has("completed");
+  const iteration = parsed.values.get("iteration");
+  const type = parsed.values.get("type");
+  if (!completed && (iteration !== undefined || type !== undefined)) {
+    throw new UsageError("Use --iteration and --type with --completed.");
+  }
+  if (completed && parsed.pos.length) {
+    throw new UsageError("Do not pass issue IDs with --completed.");
+  }
+  if (!completed && (!parsed.pos.length || (!isArchive && parsed.pos.length !== 1))) {
+    throw new UsageError(isArchive ? "Provide one or more issue IDs, or use --completed." : `Provide one issue ID to ${action}.`);
+  }
   const project = loadValidated(resolveRoot(parsed.values.get("root")), { taskBodies: false, roleBodies: false });
+  if (completed) {
+    const selectedType = type === undefined ? undefined : requirementType(type);
+    const archived = archiveCompletedRequirements(project, { iteration, type: selectedType });
+    return out(parsed, { archived, count: archived.length },
+      archived.length ? `Archived ${archived.length} ${archived.length === 1 ? "issue" : "issues"}: ${archived.map(card => card.id).join(", ")}.`
+        : "No completed issues to archive.");
+  }
+  if (isArchive && parsed.pos.length > 1) {
+    const archived = setRequirementsDisposition(project, parsed.pos, "archived");
+    return out(parsed, { archived, count: archived.length },
+      `Archived ${archived.length} issues: ${archived.map(card => card.id).join(", ")}.`);
+  }
+  const id = parsed.pos[0]!;
   const card = setRequirementDisposition(project, id, action === "archive" ? "archived" : action === "delete" ? "deleted" : undefined);
   return out(parsed, card, `${action === "archive" ? "Archived" : action === "delete" ? "Deleted" : "Restored"} issue ${id}.`);
 }
@@ -1502,18 +1530,55 @@ function cmdTasks(args: string[], mode?: "list" | "show"): number {
 }
 
 async function cmdTaskDisposition(args: string[], action: "archive" | "delete" | "restore"): Promise<number> {
-  const parsed = parseArgs(args, ["root"]);
+  const isArchive = action === "archive";
+  const parsed = parseArgs(args, isArchive ? ["root", "iteration", "role"] : ["root"]);
   const disposition = action === "archive" ? "archived" : action === "delete" ? "deleted" : undefined;
   if (parsed.flags.has("help")) {
-    process.stdout.write(`Usage: herdr-team task ${action} ID${disposition ? " [--force]" : ""} [--root DIR | --project ID] [--json]\n`
-      + (disposition ? `Move a task to ${action === "archive" ? "Archive" : "Trash"}. --force allows ending an in-progress assignment.\n`
-        : "Restore a task from Archive or Trash. Unfinished tasks return to Todo.\n"));
+    process.stdout.write(isArchive
+      ? "Usage: herdr-team task archive ID [ID ...] [--force] [--root DIR | --project ID] [--json]\n"
+        + "       herdr-team task archive --completed [--iteration VERSION] [--role ROLE] [--root DIR | --project ID] [--json]\n"
+        + "Move tasks to Archive. --completed archives done tasks; --force allows ending an in-progress assignment.\n"
+      : `Usage: herdr-team task ${action} ID${disposition ? " [--force]" : ""} [--root DIR | --project ID] [--json]\n`
+        + (disposition ? "Move a task to Trash. --force allows ending an in-progress assignment.\n"
+          : "Restore a task from Archive or Trash. Unfinished tasks return to Todo.\n"));
     return 0;
   }
-  checkOptions(parsed, ["root"], disposition ? ["force"] : []);
-  const id = parsed.pos[0];
-  if (!id || parsed.pos.length !== 1) throw new UsageError(`Provide one task ID to ${action}.`);
+  checkOptions(parsed, isArchive ? ["root", "iteration", "role"] : ["root"],
+    isArchive ? ["force", "completed"] : disposition ? ["force"] : []);
+  const completed = isArchive && parsed.flags.has("completed");
+  const iteration = parsed.values.get("iteration");
+  const role = parsed.values.get("role");
+  if (!completed && (iteration !== undefined || role !== undefined)) {
+    throw new UsageError("Use --iteration and --role with --completed.");
+  }
+  if (completed && parsed.pos.length) {
+    throw new UsageError("Do not pass task IDs with --completed.");
+  }
+  if (completed && parsed.flags.has("force")) {
+    throw new UsageError("Do not combine --force with --completed.");
+  }
+  if (!completed && (!parsed.pos.length || (!isArchive && parsed.pos.length !== 1))) {
+    throw new UsageError(isArchive ? "Provide one or more task IDs, or use --completed." : `Provide one task ID to ${action}.`);
+  }
   const root = resolveRoot(parsed.values.get("root"));
+  if (completed) {
+    const archived = archiveCompletedTasks(loadValidated(root, { taskBodies: false, roleBodies: false }), { iteration, role });
+    if (archived.length) {
+      for (const task of archived) logDaemon("task.edited", { project: root, task: task.id, state: "archived" });
+      await wakeDaemon(root);
+    }
+    return out(parsed, { archived: archived.map(cardForJson), count: archived.length },
+      archived.length ? `Archived ${archived.length} ${archived.length === 1 ? "task" : "tasks"}: ${archived.map(task => `#${task.id}`).join(", ")}.`
+        : "No completed tasks to archive.");
+  }
+  if (isArchive && parsed.pos.length > 1) {
+    const archived = setTasksDisposition(loadValidated(root), parsed.pos, "archived", parsed.flags.has("force"));
+    for (const task of archived) logDaemon("task.edited", { project: root, task: task.id, state: "archived" });
+    await wakeDaemon(root);
+    return out(parsed, { archived: archived.map(cardForJson), count: archived.length },
+      `Archived ${archived.length} tasks: ${archived.map(task => `#${task.id}`).join(", ")}.`);
+  }
+  const id = parsed.pos[0]!;
   const task = setTaskDisposition(loadValidated(root), id, disposition, parsed.flags.has("force"));
   logDaemon("task.edited", { project: root, task: id, state: disposition ?? task.status });
   await wakeDaemon(root);
