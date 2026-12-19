@@ -1,5 +1,5 @@
 import { View, div, image, svg } from "gpui-kit";
-import { Button, Link, Popover, TextView, h_flex, v_flex } from "gpui-base";
+import { Button, Link, Popover, Scrollbar, TextView, h_flex, v_flex } from "gpui-base";
 import { checking, closeOverlay, exec, focused, knownAgents, layout, nextCommand, openOverlay, panes, props, run, settings, spaces, terminals, theme, watchFolder, window } from "herdr";
 import { archivedTaskCards, boardColumns, completedIssueCards, completedTaskCards, consoleBinding, filterInbox, flowNodes, groupIssues, INBOX_FILTERS, issueStatusLabel, iterationGroups, iterationVersion, listFilters, listTasks,
   roleRows, sameTeam, scopedTerminals, serviceSpace, sortTasks, taskAssignee, taskDeliveryNotice, taskDocument, taskFolder, taskQuietHint, taskReviewPhase, tasksForIteration, tasksWithIterations, teamSpace, waitingOn } from "./model.js";
@@ -1232,13 +1232,17 @@ export default class TeamConsole extends View {
     };
     const columns = boardColumns(iterationTasks);
     const columnGap = 8;
+    const minColumnWidth = 152;
+    const overflowColumnWidth = 168;
     const boardWidth = Math.max(0, (this.width ?? WIDE) - 38);
-    const fit = Math.max(1, Math.floor((boardWidth + columnGap) / (144 + columnGap)));
+    const fit = Math.max(1, Math.floor((boardWidth + columnGap) / (minColumnWidth + columnGap)));
     const populated = columns.filter(column => column.tasks.length);
     const compactBoard = populated.length > 0 && fit < columns.length;
     const visibleColumns = compactBoard ? populated : columns;
-    const columnsPerRow = Math.min(visibleColumns.length, fit);
-    const columnWidth = Math.floor((boardWidth - (columnsPerRow - 1) * columnGap) / columnsPerRow);
+    const boardOverflows = visibleColumns.length > fit;
+    const columnWidth = boardOverflows
+      ? overflowColumnWidth
+      : Math.max(minColumnWidth, Math.floor((boardWidth - (visibleColumns.length - 1) * columnGap) / Math.max(1, visibleColumns.length)));
     const column = ({ status, title, tasks: cards }) => v_flex().w(columnWidth).flex_none().p(6).gap(6).rounded(8).bg(t.surface)
       .child(h_flex().gap(6).items_center().h(24).px(3)
         .child(div().size(7).flex_none().rounded(4).bg(statusColor(status)))
@@ -1253,12 +1257,17 @@ export default class TeamConsole extends View {
         .child(div().text_size(10.5).text_color(t.muted).child(String(cards.length))))
       .children(cards.map(card));
     const emptyColumns = compactBoard ? columns.filter(column => !column.tasks.length) : [];
-    const boardView = !iterationTasks.length ? taskEmpty() : v_flex().id("status-board").w_full().min_w(0).gap(8).pb(4)
+    const boardView = !iterationTasks.length ? taskEmpty() : v_flex().id("status-board").w_full().flex_1().min_w(0).min_h(0).gap(8)
       .when(hasTaskBatchNotice, el => el.child(renderTaskBatchNotice()))
-      .when(emptyColumns.length > 0, el => el.child(h_flex().gap(8).flex_wrap().px(3).children(emptyColumns.map(({ status, title }) =>
+      .when(emptyColumns.length > 0, el => el.child(h_flex().flex_none().gap(8).flex_wrap().px(3).children(emptyColumns.map(({ status, title }) =>
         h_flex().gap(4).items_center().text_size(10.5).text_color(t.muted)
           .child(div().size(5).flex_none().rounded(3).bg(statusColor(status))).child(`${title} 0`)))))
-      .child(h_flex().w_full().min_w(0).flex_wrap().gap(columnGap).items_start().children(visibleColumns.map(column)));
+      .child(div().w_full().flex_1().min_w(0).min_h(0).relative()
+        .child(h_flex().id("board-columns").absolute().inset_0().overflow_scroll().gap(columnGap).items_start().pb(12).pr(8)
+          .children(visibleColumns.map(column)))
+        .child(Scrollbar.new("board-columns").viewport_from_layout()
+          .when(boardOverflows, el => el.mode("always"))
+          .absolute().inset_0()));
 
     const compactHeader = (this.width ?? WIDE) < 465;
     const narrowHeader = (this.width ?? WIDE) < 365;
@@ -1628,12 +1637,19 @@ export default class TeamConsole extends View {
         .when(Boolean(this.error), el => el.child(div().px(10).py(7).rounded(7).bg(t.blocked + "1a").text_size(11.5).text_color(t.blocked).child(this.error)))
         .child(content));
 
+    const showingBoard = !setupLoading && setup?.action !== "up" && !(!this.preview && setup?.action === "init")
+      && !open && !this.popout && this.section === "tasks" && Boolean(binding && (!this.error || this.preview))
+      && !runtimePrompt && displayView === "board" && iterationTasks.length > 0;
+
     return v_flex().id("team-root").relative().size_full().overflow_hidden().rounded(10).border(1).border_color(t.border)
       .bg(t.background).text_color(t.foreground).text_size(12.8)
       .on_size_change((size, cx) => { if (size.width !== this.width) { this.width = size.width; cx.notify(); } })
       .child(header)
       .when(this.preview && !setupLoading, el => el.child(sampleBanner()))
-      .child(v_flex().id("team-body").flex_1().min_h(0).overflow_y_scrollbar().p(14).gap(14)
+      .child(v_flex().id("team-body").flex_1().min_h(0)
+        .when(showingBoard, el => el.overflow_hidden())
+        .when(!showingBoard, el => el.overflow_y_scrollbar())
+        .p(14).gap(14)
         .children(notices)
         .child(content))
       .when(Boolean(services), el => el.child(services));
